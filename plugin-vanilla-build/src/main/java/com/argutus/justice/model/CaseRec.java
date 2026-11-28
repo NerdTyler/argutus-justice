@@ -55,6 +55,18 @@ public final class CaseRec {
     public int probationTermDays;
     public int probationTermMinutes;
     public final Map<String, Boolean> juryVotes = new LinkedHashMap<>(); // juror player uuid -> convict
+    // §J14 trial by combat: the demand, the BY COMBAT verdict mark, the R43
+    // commutation flag, and the unlawful-refusal flag that holds the case to
+    // the machine-trial evidence bar (§J14.7). combatOutcome is "" or
+    // ACQUITTED_BY_COMBAT | COMMUTED_TO_LIFE | SEALED_EXECUTED |
+    // RETURNED_TO_EVIDENCE | COURT_FORFEIT_ACQUIT.
+    public boolean combatDemanded;
+    public boolean byCombat;
+    public String combatOutcome = "";
+    public boolean combatLifeSentence;
+    public boolean combatRefusedUnlawfully;
+    public String accuserKey = "";    // the demanding accuser in honor classes (§J14.3); "" when none
+    public String accuserName = "";
 
     public CaseRec() {}
 
@@ -92,6 +104,13 @@ public final class CaseRec {
         m.put("probationKind", probationKind);
         m.put("probationTermDays", probationTermDays);
         m.put("probationTermMinutes", probationTermMinutes);
+        m.put("combatDemanded", combatDemanded);
+        m.put("byCombat", byCombat);
+        m.put("combatOutcome", combatOutcome);
+        m.put("combatLifeSentence", combatLifeSentence);
+        m.put("combatRefusedUnlawfully", combatRefusedUnlawfully);
+        m.put("accuserKey", accuserKey);
+        m.put("accuserName", accuserName);
         m.put("juryVotes", new LinkedHashMap<>(juryVotes));
         return m;
     }
@@ -124,6 +143,13 @@ public final class CaseRec {
         r.probationKind = LawCodeRec.str(m.get("probationKind"), "");
         r.probationTermDays = (int) LawCodeRec.lng(m.get("probationTermDays"), 0);
         r.probationTermMinutes = (int) LawCodeRec.lng(m.get("probationTermMinutes"), 0);
+        r.combatDemanded = Boolean.TRUE.equals(m.get("combatDemanded"));
+        r.byCombat = Boolean.TRUE.equals(m.get("byCombat"));
+        r.combatOutcome = LawCodeRec.str(m.get("combatOutcome"), "");
+        r.combatLifeSentence = Boolean.TRUE.equals(m.get("combatLifeSentence"));
+        r.combatRefusedUnlawfully = Boolean.TRUE.equals(m.get("combatRefusedUnlawfully"));
+        r.accuserKey = LawCodeRec.str(m.get("accuserKey"), "");
+        r.accuserName = LawCodeRec.str(m.get("accuserName"), "");
         if (m.get("juryVotes") instanceof Map<?, ?> map) for (Map.Entry<?, ?> e : map.entrySet())
             r.juryVotes.put(String.valueOf(e.getKey()), Boolean.TRUE.equals(e.getValue()));
         return r;

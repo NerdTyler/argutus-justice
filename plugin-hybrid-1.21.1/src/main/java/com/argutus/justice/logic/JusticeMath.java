@@ -83,6 +83,33 @@ public final class JusticeMath {
     /** Warband trial by combat: win acquits, lose serves (the sentence stands). */
     public static boolean trialByCombatAcquits(boolean accusedWon) { return accusedWon; }
 
+    // ------------------------------------------------------------ trial by combat (§J14, rulings R42–R47)
+    // The §J14.12 inventory. Canonical implementations live in CombatMath
+    // (the §J14 chapter's own math home); these delegates EXTEND the
+    // shipped trialByCombatAcquits above rather than replacing it.
+
+    /** §J14.12: the constitutional gate — government matrix × article state × offense band × state faith. */
+    public static boolean trialByCombatAllowed(String governmentId, String articleState,
+                                               Severity offenseBand, boolean faithForbids) {
+        return CombatMath.trialByCombatAllowed(governmentId, articleState, offenseBand, faithForbids);
+    }
+
+    /** §J14.12: a demand is timely at docketing or at the hearing — before any verdict exists. */
+    public static boolean demandTimely(String caseStage) { return CombatMath.demandTimely(caseStage); }
+
+    /** §J14.12: after LOSING a bout the accused waits out the cooldown (§J14.8); winning carries none. */
+    public static boolean demandCooldownOk(long lastLostBoutAtMillis, long nowMillis, int cooldownDays) {
+        return CombatMath.demandCooldownOk(lastLostBoutAtMillis, nowMillis, cooldownDays);
+    }
+
+    /** §J14.12: refusal is lawful only on the stated grounds — there is NO sedition ground (R43). */
+    public static boolean refusalLawful(String grounds) { return CombatMath.refusalLawful(grounds); }
+
+    /** §J14.12: past the answer window with no court side fielded, the demand is UNANSWERED (§J14.4). */
+    public static boolean unansweredDemand(long answerByMillis, long nowMillis) {
+        return CombatMath.unansweredDemand(answerByMillis, nowMillis);
+    }
+
     // ------------------------------------------------------------ sentences (§J5)
 
     public enum Severity { MINOR, MODERATE, SERIOUS, CAPITAL }

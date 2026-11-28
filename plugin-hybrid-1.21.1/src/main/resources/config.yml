@@ -1,5 +1,5 @@
-# ArgutusJustice 1.0.0 - law codes, evidence, courts, sentences and prisons
-# for the Argutus stack. Every number from SPEC.md (§J1-J13) lives here.
+# ArgutusJustice 1.1.0 - law codes, evidence, courts, sentences and prisons
+# for the Argutus stack. Every number from SPEC.md (§J1-J14) lives here.
 # NO-MAINTENANCE LAW: prisons detect, build-demand, staff, feed, release and
 # audit themselves on the daily cycle; courts sit themselves under the §J7
 # fallback jurisdiction. Players judge, plead, petition and decide - they
@@ -86,6 +86,31 @@ prisons:
   escape-enhancement-minutes: 30 # ... and the player-term equivalent
   solitary-days: 3               # discovered attempt: no labor, no visits
   riot-force-death-chance: 0.25  # §J6: suppressing a riot by force can kill (ledgered, atrocity rules)
+
+trial-by-combat:
+  # §J14: trial by combat — a law-code article any faction enables, restricts
+  # or bans under its constitution (§J14.2 matrix; rulings R42-R47). The
+  # verdict by combat REPLACES the evidence verdict.
+  answer-window-hours: 24        # §J14.4: the court must field a side within this, else the demand is UNANSWERED
+  schedule-delay-hours: 24       # a scheduled bout is fought this long after scheduling
+  demand-cooldown-days: 7        # §J14.8: after LOSING a bout, the accused waits this long (spec name: justice.trial-by-combat.demand-cooldown-days)
+  capital-death-bouts: true      # §J14.10 Reading B (R44): CAPITAL bouts are fought TO THE DEATH;
+                                 # false = Reading A, yield-always (spec name: justice.trial-by-combat.capital-death-bouts)
+  combat-kit: "justice.combat-kit" # §J14.5: the COURT KIT template (Tournaments host-kit mode, identical gear)
+  oligarchy-bond-serious: 500    # §J14.2: an Oligarchy SERIOUS demand posts this combat bond
+  oligarchy-bond-capital: 1500   # §J14.2: ... and a CAPITAL demand posts this
+  champion-death-compensation: 250 # §J14.4: honor compensation owed to a dead champion's household (weregild pattern)
+  citizen-demand-evidence: 60    # §J14.9: a citizen accused's disposition originates a demand at/above this evidence
+  honor-offenses: ["assault", "oath-breaking"] # §J14.3: the honor classes an ACCUSER may demand in
+  # §J14.1 faith overlay: a state faith whose tenet set carries a forbidding
+  # tenet greys the article out; an Undeath tenet NEVER forbids (death is its
+  # sacrament); War/Warlike tenets bless and never forbid. Tenets are read
+  # from ArgutusFaith where it exposes them, plus the per-religion lists
+  # under faith-tenets below.
+  faith-forbidding-tenets: ["sanctity-of-life", "nonviolence", "pacifism"]
+  faith-never-forbids-tenets: ["undeath"]
+  faith-tenets: {}               # e.g. faith-tenets: { faith-of-the-dove: ["nonviolence"] }
+  kin-pairs: []                  # §J14.4: "fighterKeyA|fighterKeyB" pairs who may never be paired (kin never fight kin)
 
 private:
   # §J13: companies HOLD prisoners under contract - they never sentence

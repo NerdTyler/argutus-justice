@@ -277,6 +277,28 @@ public final class JusticeHub implements Listener {
         if (code != null && code.lawPending)
             inv.setItem(47, item(Material.BELL, "§eThis code is still law-pending (§J1)",
                     "§7It arrived as your government's default. Reviewing it here is the settlement."));
+        // The §J14 trial-by-combat article — its own row: it carries no severity band (§J14.1).
+        {
+            String cGate = manager.combatArticleGateReason(f.id());
+            boolean cGated = cGate != null && !cGate.isEmpty();
+            boolean faithGrey = !cGated && manager.faithForbidsCombat(f.id());
+            String cState = manager.combatArticleStateOf(f.id());
+            List<String> lore = new ArrayList<>();
+            lore.add("§7Article: §ftrial-by-combat §7— a law-code article, not an offense (§J14.1)");
+            lore.add("§7Government matrix: §f" + com.argutus.justice.logic.CombatMath.matrixPosition(gov));
+            lore.add("§7State: " + (cGated ? "§cCONSTITUTIONALLY LOCKED" : faithGrey ? "§cGREYED — the state faith forbids the ordeal" : "§f" + cState));
+            if (cGated) lore.add("§cWhy locked: §f" + cGate);
+            if (faithGrey) lore.add("§cWhy greyed: §fthe state faith's doctrine forbids the ordeal (§J14.1).");
+            if (gov.equals("republic")) {
+                lore.add("§7Civil limb (R42): §fconsenting parties may arbitrate by combat"
+                        + (code != null && code.constitutionForbidsCombat ? " — CLOSED: this constitution forbids the ordeal entirely" : ""));
+                if (leader) lore.add("§eShift-click: toggle the constitution-forbids-ordeal record (R42 gate b)");
+            }
+            if (!cGated && leader) lore.add("§eClick: cycle ENABLED → RESTRICTED → DISABLED (enactment delay + no retroactivity, §J2)");
+            else if (!cGated) lore.add("§7Read-only — only the faction leader edits the code.");
+            act(p, inv, 48, item(cGated || faithGrey ? Material.BARRIER : Material.NETHERITE_SWORD,
+                    (cGated ? "§7" : "§e") + "Trial by Combat (§J14)", lore.toArray(new String[0])), "lawcombat");
+        }
         p.openInventory(inv);
     }
 
@@ -380,6 +402,18 @@ public final class JusticeHub implements Listener {
         }
         if (slot == 0) inv.setItem(4, item(Material.WHITE_BANNER, "§aThe docket is empty",
                 "§7No cases before the court of " + f.name() + "."));
+        // §J14: pending demands ride the case rows above (COMBAT PENDING); the faction's
+        // standing champion and its civil bouts are docket furniture too.
+        var sc = manager.data().standingChampion(f.id());
+        long civilLive = manager.data().boutsOf(f.id()).stream().filter(b -> "CIVIL".equals(b.kind) && b.isActive()).count();
+        boolean authority = manager.isAuthority(f, p.getUniqueId());
+        act(p, inv, 45, item(Material.GOLDEN_HELMET, "§eStanding Champion (§J14.4)",
+                sc == null ? "§7The posting is VACANT — the court fields whom it can, bout by bout."
+                        : "§7" + sc.subjectName + " — renown §f" + sc.renown() + " §7(" + sc.wins + "W/" + sc.losses + "L, " + sc.withdrawals + " withdrawals)",
+                "§7Blanket consent covers ordinary bouts — NEVER a death bout (R44).",
+                civilLive > 0 ? "§7Civil arbitration bouts live: §f" + civilLive + " §7(R42 — see Records/ledger)" : "§7No civil arbitration bouts live.",
+                authority ? "§eClick: set the posting by chat (name, self, npc:<id>, or none)" : "§7Authority posts the champion."),
+                "championpost");
         p.openInventory(inv);
     }
 
@@ -409,6 +443,9 @@ public final class JusticeHub implements Listener {
             lore.add("§dFallback branch: §f" + c.fallbackBranch + " §d· Provisional until a human reviews it.");
         }
         if (c.wrongful) lore.add("§cWRONGFUL CONVICTION — the prosecutor's record is stained (§J4).");
+        if (c.byCombat) lore.add("§6Verdict BY COMBAT (§J14) — outcome: §f" + c.combatOutcome
+                + (c.combatLifeSentence ? " · LIFE IMPRISONMENT (R43 commutation)" : ""));
+        if (c.combatRefusedUnlawfully) lore.add("§cThe court UNLAWFULLY REFUSED a combat demand here — this case is held to the machine-trial evidence bar (§J14.7).");
         inv.setItem(4, item(Material.WRITABLE_BOOK, "§e" + c.accusedName + " — " + LawMath.label(c.offenseId),
                 lore.toArray(new String[0])));
 
@@ -416,13 +453,36 @@ public final class JusticeHub implements Listener {
         boolean member = f != null && c.faction != null && c.faction.equals(f.id());
         boolean authority = f != null && member && manager.isAuthority(f, p.getUniqueId());
         boolean open = "OPEN".equals(c.state) || "AWAITING_HUMAN".equals(c.state) || "COMBAT_PENDING".equals(c.state);
+        var bout = manager.data().boutForCase(c.id);
         if (accused && open) {
             act(p, inv, 10, item(Material.LIME_DYE, "§aPlead guilty", "§7Conviction certain — sentence discounted 25% (§J4)"), "plea:guilty:" + c.id);
             act(p, inv, 11, item(Material.IRON_SWORD, "§ePlead not guilty", "§7Trial on the evidence against the court's lean (§J4)"), "plea:not-guilty:" + c.id);
             act(p, inv, 12, item(Material.PAPER, "§eNo contest", "§7Trial at a lowered bar — threshold −10 (§J4)"), "plea:no-contest:" + c.id);
-            if (gov != null && gov.equalsIgnoreCase("warband"))
-                act(p, inv, 13, item(Material.NETHERITE_SWORD, "§cDemand trial by combat",
-                        "§7Win = acquitted, lose = the sentence stands (§J4)"), "combat:" + c.id);
+            if (bout == null) {
+                // §J14.11: the demand action, greyed WITH THE REASON where ineligible (§J2 greying pattern).
+                String block = manager.combatDemandBlock(c);
+                if (block.isEmpty())
+                    act(p, inv, 13, item(Material.NETHERITE_SWORD, "§cDemand Trial by Combat",
+                            "§7Stake the case on a single refereed bout (§J14).",
+                            "§7The sealed sentence prints first — you confirm the wager with open eyes (§J14.3).",
+                            "§eClick: lodge the demand"), "combatdemand:" + c.id);
+                else
+                    inv.setItem(13, item(Material.BARRIER, "§7Demand Trial by Combat — unavailable",
+                            "§cWhy: §f" + block));
+            }
+        }
+        if (bout != null) {
+            List<String> blore = new ArrayList<>();
+            for (String line : manager.combatStatusLines(c.id)) blore.add("§7" + line.trim());
+            blore.add("§eClick: the bout panel — champions, consent, the court's answer, the result");
+            act(p, inv, 13, item(Material.NETHERITE_SWORD, "§6Trial by Combat — bout " + bout.id + " (" + bout.state + ")",
+                    blore.toArray(new String[0])), "combatpanel:" + c.id);
+        } else if (member && !accused && open
+                && com.argutus.justice.logic.CombatMath.accuserDemandAllowed(gov == null ? "" : gov, c.offenseId,
+                        manager.plugin().getConfig().getStringList("trial-by-combat.honor-offenses"))) {
+            act(p, inv, 14, item(Material.IRON_SWORD, "§cAccuser: demand trial by combat",
+                    "§7Honor classes only (§J14.3). You fight personally;",
+                    "§7if the accused's side wins, the case dies and YOU take a false-accusation record."), "combataccuser:" + c.id);
         }
         if (member && !accused && gov != null && gov.equalsIgnoreCase("republic") && open) {
             long convict = c.juryVotes.values().stream().filter(Boolean::booleanValue).count();
@@ -436,7 +496,9 @@ public final class JusticeHub implements Listener {
             act(p, inv, 20, item(Material.BOOK, "§eHold trial", "§7Sit the court and decide on plea + evidence (§J4)"), "trial:" + c.id);
         if (authority && ("HUMAN_TRIED".equals(c.state) || "OPEN".equals(c.state) || "AWAITING_HUMAN".equals(c.state)))
             act(p, inv, 21, item(Material.ANVIL, "§eSentence…", "§7Open the sentence menu — bands are law (§J5)"), "sentenceopen:" + c.id);
-        if (authority && "COMBAT_PENDING".equals(c.state)) {
+        if (authority && "COMBAT_PENDING".equals(c.state) && bout == null) {
+            // Legacy §J4 reporting — only for a COMBAT_PENDING case with no §J14 bout record;
+            // a bout record resolves in the bout panel under the referee's result set (§J14.6).
             act(p, inv, 22, item(Material.LIME_DYE, "§aReport combat: accused WON", "§7Win = acquitted (§J4)"), "combatresult:win:" + c.id);
             act(p, inv, 23, item(Material.RED_DYE, "§cReport combat: accused LOST", "§7The sentence stands — no doubling (§J4)"), "combatresult:lose:" + c.id);
         }
@@ -446,6 +508,108 @@ public final class JusticeHub implements Listener {
             act(p, inv, 26, item(Material.BARRIER, "§cReview: Void", "§7Void with compensation — the wrongful-conviction machinery (§J4/§J7)"), "review:void:" + c.id);
         }
         p.openInventory(inv);
+    }
+
+    /**
+     * The §J14 bout panel: the informed wager, champion nomination +
+     * consent, the court's answer and refusal grounds, the Collective
+     * vote, the Oligarchy bond, the blessing, scheduling state, and
+     * the referee's result set. Every button has its /justice combat
+     * text twin (INTERFACE LAW).
+     */
+    public void openCombat(Player p, String caseId) {
+        CaseRec c = manager.caseById(caseId);
+        var bout = c == null ? manager.data().boutById(caseId) : manager.data().boutForCase(c.id);
+        if (bout == null) { if (c != null) openCase(p, c.id); else openDocket(p); return; }
+        if (c == null && !bout.caseId.isBlank()) c = manager.caseById(bout.caseId);
+        Inventory inv = inv("Trial by Combat", 54);
+        begin(p, "COMBAT", inv);
+        var f = factionOf(p);
+        String key = p.getUniqueId().toString();
+        boolean accused = bout.accusedKey.equals(key);
+        boolean accuser = bout.accuserKey.equals(key);
+        boolean authority = f != null && bout.faction != null && bout.faction.equals(f.id())
+                && manager.isAuthority(f, p.getUniqueId());
+        boolean member = f != null && bout.faction != null && bout.faction.equals(f.id());
+        List<String> lore = new ArrayList<>();
+        for (String line : manager.combatStatusLines(bout.id)) lore.add("§7" + line.trim());
+        inv.setItem(4, item(Material.NETHERITE_SWORD, "§6Bout " + bout.id + " — " + bout.state, lore.toArray(new String[0])));
+        String caseIdForActions = c != null ? c.id : bout.id;
+        if ("CIVIL".equals(bout.kind)) {
+            if (accused && bout.accusedConsentBoutId.isEmpty() && "DEMANDED".equals(bout.state))
+                act(p, inv, 10, item(Material.LIME_DYE, "§aConsent to the arbitration",
+                        "§7Both parties must consent (R42). You fight PERSONALLY — no champions.",
+                        "§7Consenting schedules the bout; the result is binding."), "combatconsent:" + bout.id);
+            if ("SCHEDULED".equals(bout.state) && (accused || accuser || authority)) {
+                act(p, inv, 20, item(Material.LIME_DYE, "§aResult: " + bout.accuserName + " wins", "§7Binding arbitration (§J14.2)"), "civilresult:" + bout.accuserName + ":" + bout.id);
+                act(p, inv, 21, item(Material.LIME_DYE, "§aResult: " + bout.accusedName + " wins", "§7Binding arbitration (§J14.2)"), "civilresult:" + bout.accusedName + ":" + bout.id);
+            }
+            p.openInventory(inv);
+            return;
+        }
+        if (accused && "DEMANDED".equals(bout.state) && "ACCUSED".equals(bout.demandedBy))
+            act(p, inv, 10, item(Material.LIME_DYE, "§aCONFIRM the wager",
+                    "§7Sealed sentence if the evidence track convicts: §f" + "see the bout summary above",
+                    bout.capitalBout ? "§cTHIS BOUT IS TO THE DEATH (§J14.10, R44)" : "§7Yield rule applies (§T5) — nobody dies in this class",
+                    "§7Confirming records your consent" + (bout.capitalBout ? ", CAPITAL-AWARE" : "") + " (§J14.4)"), "combatconfirm:" + caseIdForActions);
+        if ((accused || authority || accuser) && "AWAITING_COURT".equals(bout.state)) {
+            act(p, inv, 11, item(Material.IRON_SWORD, "§eChampion: fight personally", "§7No champion — the principal's own sword"), "combatchamp:self:" + caseIdForActions);
+            act(p, inv, 12, item(Material.PAPER, "§eChampion: name…",
+                    "§7Type in chat: a player name, npc:<citizen id>, or merc:<band>:<name>",
+                    "§7A named player must consent themselves — consent is absolute (§J14.4)"), "combatchampname:" + caseIdForActions);
+        }
+        boolean namedChamp = (key.equals(bout.accusedChampionKey) && bout.accusedChampConsentBoutId.isEmpty())
+                || (key.equals(bout.courtChampionKey) && !accuser && bout.courtChampConsentBoutId.isEmpty());
+        if (namedChamp && !bout.isTerminal())
+            act(p, inv, 13, item(Material.LIME_DYE, "§aCONSENT to fight in this bout",
+                    bout.capitalBout ? "§cCAPITAL-AWARE: this bout is TO THE DEATH (R44)" : "§7Yield rule applies — nobody dies in this class",
+                    "§7Your consent is recorded for THIS bout only (§J14.4)"), "combatconsent:" + bout.id);
+        if ((accused && "ACCUSED".equals(bout.demandedBy)) || (accuser && "ACCUSER".equals(bout.demandedBy))
+                || key.equals(bout.accusedChampionKey) || key.equals(bout.courtChampionKey)) {
+            if (!bout.isTerminal())
+                act(p, inv, 14, item(Material.YELLOW_DYE, "§eWithdraw",
+                        accused || accuser ? "§7The demander withdraws — the demand is spent, at no cost (§J14.7)"
+                                : "§7A champion withdraws — the demand fails back to the evidence track; the withdrawal is recorded (§J14.4)"),
+                        "combatwithdraw:" + caseIdForActions);
+        }
+        if (member && "AWAITING_COURT".equals(bout.state)) {
+            boolean theocracy = "theocracy".equalsIgnoreCase(govOfBout(bout));
+            act(p, inv, 15, item(Material.GLOW_BERRIES, theocracy ? "§eBless the bout (priest)" : "§eBless the bout",
+                    theocracy ? "§7A Theocracy ordeal does NOT proceed unblessed (§J14.5)"
+                            : "§7An officiant of the faith may bless on request (§J14.5) — recorded, no mechanical effect"),
+                    "combatbless:" + caseIdForActions);
+        }
+        if (authority && "AWAITING_COURT".equals(bout.state)) {
+            act(p, inv, 20, item(Material.LIME_DYE, "§aAnswer: ACCEPT & schedule",
+                    "§7Reads the extra gates first (vote / consent / bond / blessing)"), "combatanswer:" + caseIdForActions);
+            act(p, inv, 21, item(Material.BARRIER, "§cRefuse: INELIGIBLE (lawful)", "§7Ground: INELIGIBLE_BAND (§J14.7)"), "combatrefuse:INELIGIBLE_BAND:" + caseIdForActions);
+            act(p, inv, 22, item(Material.BARRIER, "§cRefuse: SERIAL DEMAND (lawful)", "§7Ground: SERIAL_DEMAND (§J14.7)"), "combatrefuse:SERIAL_DEMAND:" + caseIdForActions);
+            act(p, inv, 23, item(Material.BARRIER, "§cRefuse: OTHER grounds",
+                    "§7Any other ground is an UNLAWFUL REFUSAL — Crown legitimacy event + grievance + the machine evidence bar (§J14.7)",
+                    "§7There is NO sedition refusal (R43)"), "combatrefuse:NONE:" + caseIdForActions);
+            if ("collective".equalsIgnoreCase(govOfBout(bout))) {
+                act(p, inv, 24, item(Material.LIME_DYE, "§aAssembly vote: APPROVE", "§7The people's court permits this demand (§J14.2)"), "combatvote:yes:" + caseIdForActions);
+                act(p, inv, 25, item(Material.RED_DYE, "§cAssembly vote: REFUSE", "§7A refused vote is a LAWFUL refusal (§J14.7)"), "combatvote:no:" + caseIdForActions);
+            }
+        }
+        if (accused && "AWAITING_COURT".equals(bout.state)
+                && com.argutus.justice.logic.CombatMath.combatBondRequired(govOfBout(bout),
+                        severityOf(c == null ? bout.severity : c.severity)))
+            act(p, inv, 26, item(Material.GOLD_INGOT, "§ePost the combat bond",
+                    "§7Oligarchy SERIOUS/CAPITAL demands post a bond (§J14.2) — returned on acquittal, forfeit on conviction"), "combatbond:" + caseIdForActions);
+        if (authority && "SCHEDULED".equals(bout.state)) {
+            act(p, inv, 30, item(Material.LIME_DYE, "§aResult: accused's side WINS", "§7Acquittal — or the R43 commutation on a state-security capital case"), "combatresult2:ACCUSED_WIN:" + caseIdForActions);
+            act(p, inv, 31, item(Material.RED_DYE, "§cResult: accused's side LOSES", "§7The SEALED sentence executes — no doubling (§J14.6)"), "combatresult2:ACCUSED_LOSS:" + caseIdForActions);
+            act(p, inv, 32, item(Material.PAPER, "§eResult: DRAW", "§7The god gave no answer — back to the evidence track"), "combatresult2:DRAW:" + caseIdForActions);
+            act(p, inv, 33, item(Material.YELLOW_DYE, "§eResult: accused NO-SHOW", "§7The demand is waived; the evidence track proceeds"), "combatresult2:ACCUSED_NO_SHOW:" + caseIdForActions);
+            act(p, inv, 34, item(Material.GOLDEN_APPLE, "§aResult: court NO-SHOW", "§7The court was asked and did not come — ACQUITTAL"), "combatresult2:COURT_NO_SHOW:" + caseIdForActions);
+        }
+        p.openInventory(inv);
+    }
+
+    private String govOfBout(com.argutus.justice.model.BoutRec bout) {
+        var bf = bout.faction == null ? null : manager.factions().byId(bout.faction);
+        return bf == null || bf.governmentId() == null ? "" : bf.governmentId();
     }
 
     /** Sentence menu (§J5): kinds with their band ranges in lore; a click sentences at band-midpoint defaults. */
@@ -713,6 +877,11 @@ public final class JusticeHub implements Listener {
             if (!"NONE".equals(c.sentenceKind)) lore.add("§7Sentence: §f" + c.sentenceKind
                     + (c.fineAmount > 0 ? " · fine " + money(c.fineAmount) : "")
                     + (c.termMinutes > 0 ? " · " + c.termMinutes + " minutes" : "") + (c.termDays > 0 ? " · " + c.termDays + " days" : ""));
+            var myBout = d.boutForCase(c.id);
+            if (myBout != null) lore.add("§6Trial by combat (§J14): §f" + myBout.state
+                    + ("DEMANDED".equals(myBout.state) ? " — the wager awaits YOUR confirmation in the case panel" : "")
+                    + (myBout.capitalBout ? " · CAPITAL — to the death" : ""));
+            if (c.byCombat) lore.add("§6Decided BY COMBAT: §f" + c.combatOutcome);
             lore.add("§eClick: open your case — pleas and votes live there");
             act(p, inv, slot++, item(Material.WRITABLE_BOOK, "§eCase: " + LawMath.label(c.offenseId), lore.toArray(new String[0])), "case:" + c.id);
         }
@@ -873,6 +1042,16 @@ public final class JusticeHub implements Listener {
                     double perDiem = manager.plugin().getConfig().getDouble("private.per-diem-default", 20);
                     p.sendMessage("§e[Justice] " + manager.signContract(p, msg, perDiem));
                 }
+                case "champname" -> {
+                    p.sendMessage("§e[Justice] " + manager.nominateCombatChampion(parts[1], p, msg));
+                    openCombat(p, parts[1]);
+                    return;
+                }
+                case "championpost" -> {
+                    p.sendMessage("§e[Justice] " + manager.setStandingChampion(p, msg));
+                    openDocket(p);
+                    return;
+                }
                 case "rap" -> {
                     String key = msg;
                     Player target = Bukkit.getPlayerExact(msg);
@@ -980,6 +1159,53 @@ public final class JusticeHub implements Listener {
             case "vote" -> { p.sendMessage("§e[Justice] " + manager.castJuryVote(parts[2], p, parts[1].equals("convict"))); openCase(p, parts[2]); }
             case "combat" -> { p.sendMessage("§e[Justice] " + manager.demandCombat(parts[1], p)); openCase(p, parts[1]); }
             case "combatresult" -> { p.sendMessage("§e[Justice] " + manager.resolveCombat(parts[2], parts[1].equals("win"), p)); openCase(p, parts[2]); }
+            case "lawcombat" -> {
+                if (f == null) return;
+                String cGate = manager.combatArticleGateReason(f.id());
+                LawCodeRec lcode = manager.lawCodeOf(f.id());
+                if (e.isShiftClick() && "republic".equalsIgnoreCase(f.governmentId())) {
+                    if (!manager.isLeader(f, p.getUniqueId())) { p.sendMessage("§c[Justice] Only your faction leader edits the code."); openLaw(p); return; }
+                    p.sendMessage("§e[Justice] " + manager.setConstitutionForbidsCombat(f.id(),
+                            !(lcode != null && lcode.constitutionForbidsCombat), p.getName()));
+                    openLaw(p);
+                    return;
+                }
+                if (cGate != null && !cGate.isEmpty()) {
+                    p.sendMessage("§c[Justice] The trial-by-combat article is constitutionally locked: " + cGate);
+                    openLaw(p);
+                    return;
+                }
+                if (!manager.isLeader(f, p.getUniqueId())) {
+                    p.sendMessage("§c[Justice] Only your faction leader edits the law code.");
+                    openLaw(p);
+                    return;
+                }
+                String cur = manager.combatArticleStateOf(f.id());
+                String next = switch (cur) { case "ENABLED" -> "RESTRICTED"; case "RESTRICTED" -> "DISABLED"; default -> "ENABLED"; };
+                p.sendMessage("§e[Justice] " + manager.setCombatArticle(f.id(), next, p.getName()));
+                openLaw(p);
+            }
+            case "combatdemand" -> { p.sendMessage("§e[Justice] " + manager.lodgeCombatDemand(parts[1], p)); openCombat(p, parts[1]); }
+            case "combataccuser" -> { p.sendMessage("§e[Justice] " + manager.lodgeAccuserCombatDemand(parts[1], p)); openCombat(p, parts[1]); }
+            case "combatpanel" -> openCombat(p, parts[1]);
+            case "combatconfirm" -> { p.sendMessage("§e[Justice] " + manager.confirmCombatDemand(parts[1], p)); openCombat(p, parts[1]); }
+            case "combatchamp" -> { p.sendMessage("§e[Justice] " + manager.nominateCombatChampion(parts[2], p, parts[1])); openCombat(p, parts[2]); }
+            case "combatchampname" -> beginCapture(p, "champname:" + parts[1],
+                    "Name the champion — a player name, npc:<citizen id>, or merc:<band>:<name> (or 'cancel'):");
+            case "combatconsent" -> { p.sendMessage("§e[Justice] " + manager.consentToCombat(parts[1], p)); openCombat(p, parts[1]); }
+            case "combatwithdraw" -> { p.sendMessage("§e[Justice] " + manager.withdrawCombat(parts[1], p)); openCase(p, parts[1]); }
+            case "combatbless" -> { p.sendMessage("§e[Justice] " + manager.blessCombatBout(parts[1], p)); openCombat(p, parts[1]); }
+            case "combatanswer" -> { p.sendMessage("§e[Justice] " + manager.answerCombatDemand(parts[1], p, true, "")); openCombat(p, parts[1]); }
+            case "combatrefuse" -> { p.sendMessage("§e[Justice] " + manager.answerCombatDemand(parts[2], p, false, parts[1])); openCombat(p, parts[2]); }
+            case "combatvote" -> { p.sendMessage("§e[Justice] " + manager.recordAssemblyVote(parts[2], p, parts[1].equals("yes"))); openCombat(p, parts[2]); }
+            case "combatbond" -> { p.sendMessage("§e[Justice] " + manager.postCombatBond(parts[1], p)); openCombat(p, parts[1]); }
+            case "combatresult2" -> { p.sendMessage("§e[Justice] " + manager.resolveCombatBout(parts[2], parts[1], p)); openCase(p, parts[2]); }
+            case "civilresult" -> { p.sendMessage("§e[Justice] " + manager.resolveCivilCombat(parts[2], parts[1], p)); openDocket(p); }
+            case "championpost" -> {
+                if (f == null) return;
+                if (!manager.isAuthority(f, p.getUniqueId())) { p.sendMessage("§c[Justice] Only an authority posts the faction champion."); return; }
+                beginCapture(p, "championpost", "Name the standing champion — a player name, self, npc:<citizen id>, or none (or 'cancel'):");
+            }
             case "trial" -> { p.sendMessage("§e[Justice] " + manager.holdTrial(parts[1], p)); openCase(p, parts[1]); }
             case "sentenceopen" -> openSentence(p, parts[1]);
             case "dosentence" -> {

@@ -16,8 +16,8 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.util.UUID;
 
 /**
- * ArgutusJustice 1.0.0 — the criminal-justice addon for the Argutus stack
- * (SPEC.md §J1–§J13). Separate jar, softdepends on ArgutusFactions /
+ * ArgutusJustice 1.1.0 — the criminal-justice addon for the Argutus stack
+ * (SPEC.md §J1–§J14). Separate jar, softdepends on ArgutusFactions /
  * ArgutusCore / ArgutusNpcs / ArgutusFaith / ArgutusCompanies / Vault and
  * degrades per the §J1 matrix: no Factions -> faction systems stay off with
  * a console note (law needs a lawgiver); no NPCs -> no citizens to
@@ -37,6 +37,15 @@ import java.util.UUID;
  *   docketExternalCase, companyMaySentence.
  * Phase 9's purges, coups and courts-martial sentence INTO this module
  * through docketExternalCase + the normal court flow (§J10).
+ *
+ * 1.1.0 adds §J14 TRIAL BY COMBAT (rulings R42–R47): the law-code
+ * article and its §J14.2 government matrix (Republic criminal banned
+ * by the eternity clause with a consented civil limb in; Technocracy
+ * no duels at all), the informed wager against a sealed sentence,
+ * champions with recorded per-bout consent (capital-aware for death
+ * bouts), the R43 sedition commutation (win vs death = LIFE, never
+ * acquittal), the §J14.7 refusal law, and the §J14.9 Director NEVER
+ * list with the human -> NPC judge -> Director precedence.
  */
 public final class ArgutusJustice extends JavaPlugin {
     private JusticeManager manager;

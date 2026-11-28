@@ -6,10 +6,13 @@ import com.argutus.justice.hook.FactionsHook;
 import com.argutus.justice.hook.FaithHook;
 import com.argutus.justice.hook.NpcsHook;
 import com.argutus.justice.hook.VaultHook;
+import com.argutus.justice.logic.CombatMath;
 import com.argutus.justice.logic.JusticeMath;
 import com.argutus.justice.logic.LawMath;
 import com.argutus.justice.logic.PrisonMath;
+import com.argutus.justice.model.BoutRec;
 import com.argutus.justice.model.CaseRec;
+import com.argutus.justice.model.ChampionRec;
 import com.argutus.justice.model.ContractRec;
 import com.argutus.justice.model.CustodyRec;
 import com.argutus.justice.model.FacilityRec;
@@ -121,6 +124,7 @@ public final class JusticeManager {
 
     private double cfg(String path, double def) { return plugin.getConfig().getDouble(path, def); }
     private int cfgI(String path, int def) { return plugin.getConfig().getInt(path, def); }
+    private boolean cfgB(String path, boolean def) { return plugin.getConfig().getBoolean(path, def); }
     private String cfgS(String path, String def) { return plugin.getConfig().getString(path, def); }
 
     // ------------------------------------------------------------------
@@ -361,6 +365,68 @@ public final class JusticeManager {
                 + " by " + actorName + " (applies to offenses from " + delayHours + "h hence; never retroactively)";
         ledger(factionId, "LAW", line);
         annals(line + ".");
+        save();
+        return line + ".";
+    }
+
+    /**
+     * §J14.1: the trial-by-combat article's constitutional greying,
+     * EXPLAINED like every other gate. "" when the faction may set the
+     * article freely; otherwise the reason it may not — the eternity
+     * clause (Republic), the total ban (Technocracy, R47), the
+     * Warband's constitutional court, or a forbidding state faith.
+     */
+    public String combatArticleGateReason(UUID factionId) {
+        String gov = norm(govOf(factionId));
+        if (gov.equals("technocracy"))
+            return "Technocracy gets NO duels at all (R47) — verdict by evidence and expertise is the regime's identity. The article is not enable-able.";
+        if (gov.equals("republic"))
+            return "Criminal trial by combat is constitutionally BANNED in a Republic — jury trial is an eternity clause (R42). The civil limb stands separately, between consenting parties.";
+        if (gov.equals("warband"))
+            return "Trial by combat is CONSTITUTIONAL in a Warband — the §J4 Warband court IS this chapter. It cannot be banned short of ceasing to be a Warband.";
+        if (faithForbidsCombat(factionId))
+            return "The state faith of " + nameOf(factionId) + " forbids the ordeal (§J14.1) — the article is greyed by doctrine.";
+        return "";
+    }
+
+    /**
+     * §J14.1: set the trial-by-combat article (ENABLED / RESTRICTED /
+     * DISABLED), §J2 machinery unchanged — public record, enactment
+     * delay, and NO RETROACTIVITY: the replaced state is kept so a
+     * case docketed before the change is tried under the code as it
+     * stood at docketing (combatArticleStateForCase reads it).
+     */
+    public String setCombatArticle(UUID factionId, String state, String actorName) {
+        String want = up(state);
+        if (!want.equals("ENABLED") && !want.equals("RESTRICTED") && !want.equals("DISABLED"))
+            return "Article state must be ENABLED, RESTRICTED or DISABLED.";
+        String gate = combatArticleGateReason(factionId);
+        if (!gate.isEmpty()) return gate;
+        LawCodeRec code = lawCodeOf(factionId);
+        String gov = norm(govOf(factionId));
+        long delayHours = ("fascist".equals(gov) || "junta".equals(gov))
+                ? cfgI("laws.enactment-delay-hours-fast", 12) : cfgI("laws.enactment-delay-hours", 24);
+        code.combatPrevArticleState = code.combatArticleState;
+        code.combatPrevSet = true;
+        code.combatArticleState = want;
+        code.combatEnactedAtMillis = System.currentTimeMillis() + delayHours * 3_600_000L;
+        code.lawPending = false;
+        String line = nameOf(factionId) + ": trial-by-combat article set " + want + " by " + actorName
+                + " (applies to cases docketed from " + delayHours + "h hence; never retroactively, §J14.1)";
+        ledger(factionId, "LAW", line);
+        annals(line + ".");
+        save();
+        return line + ".";
+    }
+
+    /** R42 gate (b): record (or lift) the constitutional stance that forbids the ordeal entirely — it closes even the civil limb. */
+    public String setConstitutionForbidsCombat(UUID factionId, boolean forbids, String actorName) {
+        LawCodeRec code = lawCodeOf(factionId);
+        code.constitutionForbidsCombat = forbids;
+        code.lawPending = false;
+        String line = nameOf(factionId) + ": constitution " + (forbids ? "FORBIDS the ordeal entirely — even the civil limb is closed (R42)"
+                : "no longer forbids the ordeal outright") + " [recorded by " + actorName + "]";
+        ledger(factionId, "LAW", line);
         save();
         return line + ".";
     }
@@ -608,23 +674,29 @@ public final class JusticeManager {
         return "Vote recorded (" + (convict ? "convict" : "acquit") + ") — " + c.juryVotes.size() + " player vote(s) on case " + c.id + ".";
     }
 
-    /** Warband trial by combat (§J4): the accused — and only the accused — may demand it. */
+    /**
+     * Trial by combat (§J4, generalized by §J14): the accused — and
+     * only the accused — may demand it. Since §J14 this is the
+     * chapter's demand path (lodgeCombatDemand): the §J4 Warband
+     * right is the EMBRACED row of the §J14.2 matrix, and the old
+     * Warband-only shortcut now routes through the full machinery —
+     * sealed sentence, informed wager, champions, consent.
+     */
     public String demandCombat(String caseId, Player accused) {
-        CaseRec c = data.caseById(caseId);
-        if (c == null) return "No such case.";
-        if (!"warband".equals(norm(govOf(c.faction)))) return "Trial by combat is a Warband right, not " + nameOf(c.faction) + "'s.";
-        if (!c.accusedKey.equals(accused.getUniqueId().toString())) return "Only the accused may demand trial by combat.";
-        if ("FINAL".equals(c.state) || "ACQUITTED".equals(c.state)) return "Case " + c.id + " is already decided.";
-        c.state = "COMBAT_PENDING";
-        ledger(c.faction, "COMBAT", c.accusedName + " demands TRIAL BY COMBAT on " + LawMath.label(c.offenseId) + " (case " + c.id + ").");
-        save();
-        return c.accusedName + " demands trial by combat. Win = acquitted; lose = the sentence stands.";
+        return lodgeCombatDemand(caseId, accused);
     }
 
-    /** Resolve a demanded combat: win acquits outright; lose leaves a GUILTY verdict awaiting sentence (§J4, no doubling). */
+    /**
+     * Resolve a demanded combat (§J4 shape kept for the hub's legacy
+     * buttons): with a §J14 BoutRec on the case this routes into the
+     * bout machinery (resolveCombatBout); the bare §J4 path below it
+     * survives only for a COMBAT_PENDING case with no bout record.
+     */
     public String resolveCombat(String caseId, boolean accusedWon, Player reporter) {
         CaseRec c = data.caseById(caseId);
         if (c == null) return "No such case.";
+        if (data.boutForCase(c.id) != null)
+            return resolveCombatBout(caseId, accusedWon ? "ACCUSED_WIN" : "ACCUSED_LOSS", reporter);
         if (!"COMBAT_PENDING".equals(c.state)) return "Case " + c.id + " has no combat pending.";
         if (JusticeMath.trialByCombatAcquits(accusedWon)) {
             c.verdict = "NOT_GUILTY";
@@ -664,12 +736,17 @@ public final class JusticeManager {
         if (!isAuthority(factions.byId(c.faction), judge.getUniqueId()))
             return "Only an authority of " + nameOf(c.faction) + " may hold this trial.";
         if ("COMBAT_PENDING".equals(c.state)) return "Trial by combat demanded — the arena decides case " + c.id + ", not the bench.";
+        if (data.activeBoutForCase(c.id) != null) return "A trial-by-combat demand is live on case " + c.id + " — the ordeal decides it, or fails back here (§J14).";
         if ("FINAL".equals(c.state) || "ACQUITTED".equals(c.state) || "HUMAN_TRIED".equals(c.state)
                 || "MACHINE_SENTENCED".equals(c.state))
             return "Case " + c.id + " has already been tried (" + c.state + ").";
         String gov = govOf(c.faction);
         double ev = evidenceOfCase(c);
-        double threshold = JusticeMath.convictionThreshold(gov);
+        // §J14.7: a court that unlawfully refused the ordeal is held to the
+        // machine-trial evidence bar for the case it refused.
+        double threshold = c.combatRefusedUnlawfully
+                ? JusticeMath.machineConvictionThreshold(gov, cfg("fallback.machine-evidence-margin", 10))
+                : JusticeMath.convictionThreshold(gov);
         boolean convicted;
         String how;
         if ("guilty".equals(norm(c.plea))) {
@@ -824,6 +901,15 @@ public final class JusticeManager {
                         + ": a suspended JAIL term (" + c.probationTermDays + "d / " + c.probationTermMinutes
                         + "m) executes on any new offense before day " + c.probationUntilDay + ".");
                 releaseLinkedCustody(c, "RELEASED");
+            }
+            case "LIFE" -> {
+                // §J14.6 (R43): the commuted death sentence — imprisonment without a
+                // release date. termEndDay -1 / releaseAtMillis 0 read as "no release"
+                // in every release path; parole/pardon machinery (§J6/J8) still applies.
+                CustodyRec cu = applyCustodySentence(c, "JAIL", termDays, termMinutes);
+                if (cu != null) { cu.termEndDay = -1; cu.releaseAtMillis = 0; }
+                ledger(c.faction, "SENTENCE", c.accusedName + " — LIFE IMPRISONMENT on case " + c.id
+                        + " (no release date; clemency machinery reads it as a life sentence from today).");
             }
             case "EXILE" -> {
                 ledger(c.faction, "SENTENCE", c.accusedName + " — EXILE on case " + c.id
@@ -997,6 +1083,1069 @@ public final class JusticeManager {
                 return "Review action must be UPHOLD, REDUCE or VOID.";
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // §J14: trial by combat (Tyler, 2026-11-27 — rulings R42–R47)
+    //
+    // The verdict by combat REPLACES the evidence verdict. The whole
+    // chapter runs on BoutRec + CombatMath: the government matrix,
+    // the informed wager (the sentence is SEALED before the demand
+    // confirms), recorded per-bout consent (capital-aware for death
+    // bouts, R44), champions incl. one-side mercenaries (R46), the
+    // refusal law, and the §J14.9 Director NEVER list — the Director
+    // may SCHEDULE a citizen-demanded bout in the daily cycle and
+    // nothing more; judging precedence is human -> NPC judge ->
+    // Director fallback (R45), and an NPC judge's verdict carries no
+    // MACHINE-SENTENCED flag because a citizen judge is a person.
+    // ------------------------------------------------------------------
+
+    private List<String> honorClasses() { return plugin.getConfig().getStringList("trial-by-combat.honor-offenses"); }
+
+    private java.util.Set<String> kinPairs() { return new java.util.HashSet<>(plugin.getConfig().getStringList("trial-by-combat.kin-pairs")); }
+
+    private long answerWindowMillis() { return cfgI("trial-by-combat.answer-window-hours", 24) * 3_600_000L; }
+
+    /** §J14.1 faith overlay: the trying faction's STATE faith forbids the ordeal (tenets read at build). */
+    public boolean faithForbidsCombat(UUID factionId) {
+        if (factionId == null || !faith.available()) return false;
+        String religion = faith.stateFaithOf(factionId);
+        if (religion == null || religion.isBlank()) return false;
+        List<String> tenets = new ArrayList<>(faith.tenetsOf(religion));
+        tenets.addAll(plugin.getConfig().getStringList("trial-by-combat.faith-tenets." + religion));
+        return CombatMath.faithForbidsCombat(tenets,
+                plugin.getConfig().getStringList("trial-by-combat.faith-forbidding-tenets"),
+                plugin.getConfig().getStringList("trial-by-combat.faith-never-forbids-tenets"));
+    }
+
+    /** The article state in force for a faction's NEXT case (§J14.1). */
+    public String combatArticleStateOf(UUID factionId) {
+        LawCodeRec code = lawCodeOf(factionId);
+        return CombatMath.effectiveArticleState(govOf(factionId), code == null ? "" : code.combatArticleState);
+    }
+
+    /** The article state as it stood when THIS case was docketed — no retroactivity (§J14.1). */
+    private String combatArticleStateForCase(CaseRec c) {
+        LawCodeRec code = lawCodeOf(c.faction);
+        if (code == null) return CombatMath.effectiveArticleState(govOf(c.faction), "");
+        if (code.combatEnactedAtMillis > c.docketedAtMillis && code.combatPrevSet)
+            return CombatMath.effectiveArticleState(govOf(c.faction), code.combatPrevArticleState);
+        return CombatMath.effectiveArticleState(govOf(c.faction), code.combatArticleState);
+    }
+
+    /** Why a demand fails the §J14.2/J14.3 gate in THIS case — explained, like every constitutional greying. */
+    private String combatIneligibleReason(CaseRec c, String gov, boolean faithForbids) {
+        String g = norm(gov);
+        if (g.equals("technocracy"))
+            return "Technocracy gets NO duels at all (R47) — verdict by evidence and expertise is the regime's identity; the ordeal is a category error.";
+        if (g.equals("republic"))
+            return "A Republic's jury trial is an ETERNITY CLAUSE — a combat verdict can never replace a jury's (R42). Only the civil limb exists: /justice combat civil <player>.";
+        if (faithForbids)
+            return "The state faith of " + nameOf(c.faction) + " forbids the ordeal (§J14.1) — no demand lies while that doctrine holds the article greyed.";
+        if (severityOf(c.severity) == JusticeMath.Severity.MINOR)
+            return "MINOR cases are never worth blood (§J14.3) — a demand on a minor case is refused as ineligible, lawfully, at no cost.";
+        if (combatArticleStateForCase(c).equals("DISABLED"))
+            return nameOf(c.faction) + "'s law code has the trial-by-combat article DISABLED (§J14.1) — refusal by law is never an unlawful refusal.";
+        return "Under a RESTRICTED article, SERIOUS/CAPITAL demands need the article fully ENABLED (§J14.2/J14.3) — "
+                + nameOf(c.faction) + "'s article is RESTRICTED (MODERATE demands still lie).";
+    }
+
+    /** The sealed sentence (§J14.3): what the evidence track would impose on conviction, recorded BEFORE the demand confirms. */
+    private record Seal(String kind, double fine, int days, int minutes, boolean death) {}
+
+    private Seal sealFor(CaseRec c) {
+        JusticeMath.Severity sev = severityOf(c.severity);
+        double[] band = JusticeMath.sentenceBand(sev);
+        double fine = (band[0] + band[1]) / 2.0;
+        int days = (int) Math.round((band[2] + band[3]) / 2.0);
+        int minutes = (sev == JusticeMath.Severity.MINOR || sev == JusticeMath.Severity.MODERATE)
+                ? cfgI("sentences.player-term-minor-minutes", 30) : cfgI("sentences.player-term-major-minutes", 120);
+        return switch (sev) {
+            case CAPITAL -> new Seal("EXECUTION", 0, days, minutes, true);
+            case MINOR -> new Seal("FINE", fine, 0, 0, false);
+            default -> new Seal("JAIL", 0, days, minutes, false);
+        };
+    }
+
+    private String sealedText(BoutRec b) {
+        if (b.sealedDeath) return "EXECUTION — death";
+        if ("FINE".equals(b.sealedKind)) return "FINE " + Math.round(b.sealedFine);
+        if ("LIFE".equals(b.sealedKind)) return "LIFE IMPRISONMENT";
+        return b.sealedKind + (b.sealedTermDays > 0 ? " " + b.sealedTermDays + "d" : "")
+                + (b.sealedTermMinutes > 0 ? " " + b.sealedTermMinutes + "m" : "");
+    }
+
+    private double bondAmount(CaseRec c) {
+        return severityOf(c.severity) == JusticeMath.Severity.CAPITAL
+                ? cfg("trial-by-combat.oligarchy-bond-capital", 1500) : cfg("trial-by-combat.oligarchy-bond-serious", 500);
+    }
+
+    private String fighterKey(BoutRec b, boolean accusedSide) {
+        if (accusedSide) return !b.accusedChampionKey.isBlank() ? b.accusedChampionKey : b.accusedKey;
+        return !b.courtChampionKey.isBlank() ? b.courtChampionKey : b.accuserKey;
+    }
+
+    private String fighterName(BoutRec b, boolean accusedSide) {
+        String key = fighterKey(b, accusedSide);
+        if (key.isBlank()) return "(no fighter fielded)";
+        if (accusedSide) return !b.accusedChampionKey.isBlank() ? b.accusedChampionName : b.accusedName;
+        return !b.courtChampionKey.isBlank() ? b.courtChampionName : b.accuserName;
+    }
+
+    private ChampionRec championRecord(UUID factionId, String key, String name) {
+        ChampionRec r = data.championOf(factionId, key);
+        if (r != null) { if (name != null && !name.isBlank()) r.subjectName = name; return r; }
+        r = new ChampionRec("CH-" + (++data.championSeq), factionId, key,
+                name == null || name.isBlank() ? key : name, isPlayerKey(key) ? "PLAYER" : "CITIZEN");
+        data.champions.add(r);
+        return r;
+    }
+
+    /** A citizen consents or refuses by disposition and faith (§J14.4): a forbidding faith refuses; kin never fight kin. */
+    private boolean citizenConsents(BoutRec b, String citizenKey, String opponentKey) {
+        if (faithForbidsCombat(b.faction)) return false;
+        return CombatMath.kinPairingOk(citizenKey, opponentKey, kinPairs());
+    }
+
+    /** Is this side fielded with consent that covers THIS bout (CombatMath.consentCovers reads the records)? */
+    private boolean sideReady(BoutRec b, boolean accusedSide) {
+        if (accusedSide) {
+            if (!CombatMath.consentCovers(b.accusedConsentBoutId, b.id, b.accusedConsentCapitalAware, false, b.capitalBout))
+                return false; // the principal's own wager consent
+            if (b.accusedChampionKey.isBlank()) return true;
+            return CombatMath.consentCovers(b.accusedChampConsentBoutId, b.id, b.accusedChampConsentCapitalAware, false, b.capitalBout);
+        }
+        if (!b.courtChampionKey.isBlank()) {
+            ChampionRec ch = data.championOf(b.faction, b.courtChampionKey);
+            boolean standing = ch != null && ch.standing && ch.standingConsent;
+            return CombatMath.consentCovers(b.courtChampConsentBoutId, b.id, b.courtChampConsentCapitalAware, standing, b.capitalBout);
+        }
+        if (!b.accuserKey.isBlank())
+            return CombatMath.consentCovers(b.accuserConsentBoutId, b.id, b.accuserConsentCapitalAware, false, b.capitalBout);
+        return false;
+    }
+
+    private void returnCaseToEvidence(CaseRec c) {
+        if (c == null) return;
+        c.state = isPlayerKey(c.accusedKey) && anyAuthority(factions.byId(c.faction)) ? "AWAITING_HUMAN" : "OPEN";
+    }
+
+    // ---------------------------------------------------------- the demand (§J14.3)
+
+    /** The accused's demand — the primary right, and its logic is a wager. Routes the §J4 Warband right too. */
+    public String lodgeCombatDemand(String caseId, Player demander) { return lodgeDemand(caseId, demander, false); }
+
+    /** The accuser's demand — honor classes only, Theocracy/Fascist/Junta/Warband only (§J14.3). */
+    public String lodgeAccuserCombatDemand(String caseId, Player demander) { return lodgeDemand(caseId, demander, true); }
+
+    private String lodgeDemand(String caseId, Player demander, boolean accuserDemand) {
+        CaseRec c = data.caseById(caseId);
+        if (c == null) return "No such case.";
+        String key = demander.getUniqueId().toString();
+        if (!accuserDemand && !c.accusedKey.equals(key)) return "Only the accused may demand trial by combat — the demand is the defendant's wager (§J14.3).";
+        if (accuserDemand && c.accusedKey.equals(key)) return "The accused demands for themselves — /justice combat demand " + c.id + ".";
+        if (!c.verdict.isBlank() || "FINAL".equals(c.state) || "ACQUITTED".equals(c.state) || "HUMAN_TRIED".equals(c.state)
+                || "MACHINE_SENTENCED".equals(c.state) || "UNDER_REVIEW".equals(c.state) || "DISMISSED".equals(c.state))
+            return "Case " + c.id + " already carries a verdict — a decided case is §J8's (appeals/pardons), not this chapter's.";
+        if (!CombatMath.demandTimely(c.state))
+            return "A demand is timely at docketing or at the hearing, before the evidence verdict (§J14.3). Case " + c.id + " is " + c.state + ".";
+        if (data.boutForCase(c.id) != null)
+            return "One demand per case, ever (§J14.3) — case " + c.id + " already carries bout " + data.boutForCase(c.id).id + ".";
+        String gov = govOf(c.faction);
+        long now = System.currentTimeMillis();
+        if (accuserDemand) {
+            if (!isMember(factions.byId(c.faction), demander.getUniqueId()))
+                return "An accuser's demand comes from the wronged side within " + nameOf(c.faction) + " — you are not of the trying faction.";
+            if (!CombatMath.accuserDemandAllowed(gov, c.offenseId, honorClasses()))
+                return "Accusers may demand only in HONOR classes (config: assault, oath-breaking) and only in Theocracy / Fascist / Junta / Warband codes (§J14.3). "
+                        + LawMath.label(c.offenseId) + " under " + gov + " is not one.";
+        } else {
+            long lastLoss = data.combatLossAt.getOrDefault(c.accusedKey, 0L);
+            if (!CombatMath.demandCooldownOk(lastLoss, now, cfgI("trial-by-combat.demand-cooldown-days", 7)))
+                return c.accusedName + " lost a bout too recently — the personal cooldown (§J14.8, "
+                        + cfgI("trial-by-combat.demand-cooldown-days", 7) + " days) still runs. Winning carries no cooldown; losing does.";
+        }
+        Seal seal = sealFor(c);
+        boolean faithForbids = faithForbidsCombat(c.faction);
+        if (!CombatMath.trialByCombatAllowed(gov, combatArticleStateForCase(c), severityOf(c.severity), faithForbids))
+            return combatIneligibleReason(c, gov, faithForbids);
+        if (!CombatMath.seditionDemandAllowed(c.offenseId, seal.death()))
+            return "A sedition demand lies ONLY against a death sentence (R43) — this case's sealed sentence is "
+                    + seal.kind() + ", so no ordeal lies. Against death, winning would commute to LIFE IMPRISONMENT, never acquittal.";
+
+        BoutRec b = new BoutRec("B-" + (++data.boutSeq), c.id, c.faction, "CRIMINAL", now);
+        b.offenseId = c.offenseId;
+        b.severity = c.severity;
+        b.accusedKey = c.accusedKey;
+        b.accusedName = c.accusedName;
+        b.sealedKind = seal.kind();
+        b.sealedFine = seal.fine();
+        b.sealedTermDays = seal.days();
+        b.sealedTermMinutes = seal.minutes();
+        b.sealedDeath = seal.death();
+        b.evidenceShown = evidenceOfCase(c);
+        b.capitalBout = CombatMath.deathBout(severityOf(c.severity), cfgB("trial-by-combat.capital-death-bouts", true));
+        b.answerByMillis = now + answerWindowMillis();
+        b.demandOrigin = "HUMAN";
+        c.combatDemanded = true;
+        if (accuserDemand) {
+            b.demandedBy = "ACCUSER";
+            b.accuserKey = key;
+            b.accuserName = demander.getName();
+            c.accuserKey = key;
+            c.accuserName = demander.getName();
+            // The accuser fights personally (honor classes, §J14.4) and consents by demanding.
+            b.courtChampionKey = key;
+            b.courtChampionName = demander.getName();
+            b.courtChampionKind = "SELF";
+            b.accuserConsentBoutId = b.id;
+            b.transition("AWAITING_COURT");
+            c.state = "COMBAT_PENDING";
+            data.bouts.add(b);
+            ledger(c.faction, "COMBAT", demander.getName() + " (accuser) demands TRIAL BY COMBAT on " + LawMath.label(c.offenseId)
+                    + " (case " + c.id + ", honor class). If the accused's side wins, the case dies and the accuser takes a false-accusation record.");
+            annals(demander.getName() + " demands trial by combat against " + c.accusedName + " in " + nameOf(c.faction) + " — an honor demand.");
+            save();
+            return "Honor demand lodged (bout " + b.id + "). You fight personally for the court. " + c.accusedName
+                    + " may name a champion; if their side wins, the case dies and YOU take the false-accusation record (§J14.3).";
+        }
+        data.bouts.add(b);
+        ledger(c.faction, "COMBAT", c.accusedName + " demands TRIAL BY COMBAT on " + LawMath.label(c.offenseId)
+                + " (case " + c.id + ", bout " + b.id + ") — sealed sentence recorded: " + sealedText(b) + ".");
+        save();
+        // THE INFORMED WAGER (§J14.3): the accused confirms with open eyes or not at all.
+        return "THE INFORMED WAGER — bout " + b.id + " on case " + c.id + ": charge " + LawMath.label(c.offenseId)
+                + " (" + c.severity + "), evidence against you " + b.evidenceShown
+                + ". The sentence the evidence track would impose on conviction is SEALED: " + sealedText(b) + "."
+                + (b.capitalBout ? " THIS IS A CAPITAL BOUT — fought TO THE DEATH (§J14.10, R44). Citizens can die in it." : "")
+                + (CombatMath.stateSecurityCapital(c.offenseId, b.sealedDeath)
+                        ? " State-security terms (R43): WINNING commutes death to LIFE IMPRISONMENT — it does not acquit." : "")
+                + " Confirm with /justice combat confirm " + c.id + " — an unconfirmed demand lapses and wagers nothing.";
+    }
+
+    /**
+     * "" when the accused may lodge a demand on this case right now,
+     * else the explained block — the §J2 greying pattern for the GUI's
+     * Demand button (the same gates lodgeDemand enforces).
+     */
+    public String combatDemandBlock(CaseRec c) {
+        if (c == null) return "No such case.";
+        if (!c.verdict.isBlank() || "FINAL".equals(c.state) || "ACQUITTED".equals(c.state) || "HUMAN_TRIED".equals(c.state)
+                || "MACHINE_SENTENCED".equals(c.state) || "UNDER_REVIEW".equals(c.state) || "DISMISSED".equals(c.state))
+            return "Already decided — §J8 appeals/pardons, not this chapter.";
+        if (!CombatMath.demandTimely(c.state)) return "The verdict window has passed (§J14.3).";
+        if (data.boutForCase(c.id) != null) return "One demand per case, ever (§J14.3) — bout " + data.boutForCase(c.id).id + " stands.";
+        long lastLoss = data.combatLossAt.getOrDefault(c.accusedKey, 0L);
+        if (!CombatMath.demandCooldownOk(lastLoss, System.currentTimeMillis(), cfgI("trial-by-combat.demand-cooldown-days", 7)))
+            return "Personal cooldown after a lost bout (§J14.8).";
+        String gov = govOf(c.faction);
+        boolean faithForbids = faithForbidsCombat(c.faction);
+        if (!CombatMath.trialByCombatAllowed(gov, combatArticleStateForCase(c), severityOf(c.severity), faithForbids))
+            return combatIneligibleReason(c, gov, faithForbids);
+        if (!CombatMath.seditionDemandAllowed(c.offenseId, sealFor(c).death()))
+            return "A sedition demand lies only against a death sentence (R43).";
+        return "";
+    }
+
+    /** Confirm the wager: the accused's own consent is recorded here — capital-aware when the bout is to the death. */
+    public String confirmCombatDemand(String caseId, Player accused) {
+        CaseRec c = data.caseById(caseId);
+        if (c == null) return "No such case.";
+        BoutRec b = data.boutForCase(c.id);
+        if (b == null || !"DEMANDED".equals(b.state) || !"ACCUSED".equals(b.demandedBy))
+            return "No unconfirmed accused demand stands on case " + c.id + ".";
+        if (!c.accusedKey.equals(accused.getUniqueId().toString())) return "Only the accused confirms their own wager.";
+        b.accusedConsentBoutId = b.id;
+        b.accusedConsentCapitalAware = b.capitalBout; // the wager panel stated the death terms; confirming IS the capital-aware act
+        b.transition("AWAITING_COURT");
+        c.state = "COMBAT_PENDING";
+        ChampionRec sc = data.standingChampion(c.faction);
+        String courtLine = "The court must field its side within " + cfgI("trial-by-combat.answer-window-hours", 24) + "h or the demand is UNANSWERED.";
+        if (sc != null && b.courtChampionKey.isBlank()) {
+            b.courtChampionKey = sc.subjectKey;
+            b.courtChampionName = sc.subjectName;
+            b.courtChampionKind = sc.kind;
+            courtLine = "The court's standing champion is " + sc.subjectName
+                    + (b.capitalBout ? " — a death bout still needs their FRESH capital-aware consent (R44)." : " (standing consent covers this bout).");
+        }
+        ledger(c.faction, "COMBAT", c.accusedName + " CONFIRMS the wager (bout " + b.id + ") — consent recorded"
+                + (b.capitalBout ? ", capital-aware" : "") + ". " + courtLine);
+        save();
+        return "Wager confirmed — bout " + b.id + " awaits the court. " + courtLine
+                + " Name a champion with /justice combat champion " + c.id + " <name>, or fight personally.";
+    }
+
+    // ---------------------------------------------------------- champions & consent (§J14.4)
+
+    /**
+     * Name a champion. spec forms: self · an online player's name ·
+     * npc:<citizen id> · merc:<band>:<name>. The actor's side is
+     * theirs: the accused names for the accused's side; an authority
+     * (or the demanding accuser) names for the court's side. A named
+     * PLAYER must consent themselves (/justice combat consent) —
+     * nobody is fielded without recorded consent to THIS bout.
+     */
+    public String nominateCombatChampion(String caseId, Player actor, String spec) {
+        BoutRec b = data.boutForCase(caseId);
+        if (b == null) b = data.boutById(caseId);
+        if (b == null) return "No bout on " + caseId + ".";
+        if ("CIVIL".equals(b.kind)) return "Civil parties fight PERSONALLY — no champions (§J14.2, R42).";
+        if (!"AWAITING_COURT".equals(b.state)) return "Champions are named while the court answers the demand — bout " + b.id + " is " + b.state + ".";
+        CaseRec c = data.caseById(b.caseId);
+        String actorKey = actor.getUniqueId().toString();
+        boolean accusedSide;
+        if (actorKey.equals(b.accusedKey)) accusedSide = true;
+        else if (actorKey.equals(b.accuserKey) || (c != null && isAuthority(factions.byId(c.faction), actor.getUniqueId()))) accusedSide = false;
+        else return "You hold no side in bout " + b.id + " — the accused names theirs, the court's authority names the court's.";
+        String s = spec == null ? "" : spec.trim();
+        String low = norm(s);
+        String key, name, kind;
+        boolean consentNow = false;
+        if (low.equals("self")) {
+            key = actorKey; name = actor.getName();
+            kind = (accusedSide && actorKey.equals(b.accusedKey)) || (!accusedSide && actorKey.equals(b.accuserKey)) ? "SELF" : "PLAYER";
+            consentNow = true;
+        } else if (low.startsWith("merc:")) {
+            String rest = s.substring(5);
+            String[] parts = rest.split(":", 2);
+            String band = parts[0].trim();
+            name = parts.length > 1 && !parts[1].isBlank() ? parts[1].trim() : band + " champion";
+            key = "merc:" + band + ":" + name;
+            kind = "MERCENARY";
+            String otherBand = accusedSide ? b.courtChampionBand : b.accusedChampionBand;
+            if (!otherBand.isBlank() && !CombatMath.mercenaryOneSideOk(band,
+                    accusedSide ? band : otherBand, accusedSide ? otherBand : band))
+                return "The band " + band + " already stands on the other side — a band's blade serves ONE side only (R46).";
+            consentNow = true; // the champion contract IS the recorded consent (§J14.4, QJ9)
+            if (accusedSide) b.accusedChampionBand = band; else b.courtChampionBand = band;
+        } else if (low.startsWith("npc:")) {
+            String npcId = s.substring(4).trim();
+            key = "npc:" + npcId;
+            String cn = npcs.available() ? npcs.citizenName(npcId) : null;
+            name = cn == null || cn.isBlank() ? npcId : cn;
+            kind = "CITIZEN";
+            String opponent = fighterKey(b, !accusedSide);
+            if (!citizenConsents(b, key, opponent))
+                return name + " will NOT consent — a citizen of a forbidding faith refuses the ordeal, and kin never fight kin (§J14.4). The refusal is theirs and final.";
+            consentNow = true; // disposition consent, evaluated and recorded
+        } else {
+            Player t = Bukkit.getPlayerExact(s);
+            if (t == null) return "No fighter named '" + spec + "' — an online player, self, npc:<citizen id>, or merc:<band>:<name>.";
+            key = t.getUniqueId().toString(); name = t.getName();
+            kind = key.equals(accusedSide ? b.accusedKey : b.accuserKey) ? "SELF" : "PLAYER";
+            consentNow = key.equals(actorKey);
+        }
+        String opponent = fighterKey(b, !accusedSide);
+        if (!opponent.isBlank() && !CombatMath.kinPairingOk(key, opponent, kinPairs()))
+            return "Kin never fight kin (§J14.4) — the referee's pairing check refuses " + name + " against " + fighterName(b, !accusedSide) + ".";
+        if ("SELF".equals(kind)) {
+            if (accusedSide) { b.accusedChampionKey = ""; b.accusedChampionName = ""; b.accusedChampionKind = "SELF"; }
+            else { b.courtChampionKey = b.accuserKey; b.courtChampionName = b.accuserName; b.courtChampionKind = "SELF"; }
+            ledger(b.faction, "COMBAT", (accusedSide ? b.accusedName : "The court's side") + " fights PERSONALLY in bout " + b.id + ".");
+            save();
+            return "Fighting personally — no champion. Consent is the principal's own, already recorded.";
+        }
+        if (accusedSide) {
+            b.accusedChampionKey = key; b.accusedChampionName = name; b.accusedChampionKind = kind;
+            if (consentNow) { b.accusedChampConsentBoutId = b.id; b.accusedChampConsentCapitalAware = b.capitalBout; }
+            else { b.accusedChampConsentBoutId = ""; b.accusedChampConsentCapitalAware = false; }
+        } else {
+            b.courtChampionKey = key; b.courtChampionName = name; b.courtChampionKind = kind;
+            if (consentNow) { b.courtChampConsentBoutId = b.id; b.courtChampConsentCapitalAware = b.capitalBout; }
+            else { b.courtChampConsentBoutId = ""; b.courtChampConsentCapitalAware = false; }
+        }
+        championRecord(b.faction, key, name);
+        ledger(b.faction, "COMBAT", name + " is named champion for the " + (accusedSide ? "accused's" : "court's")
+                + " side in bout " + b.id + " (" + kind + ")" + (consentNow ? " — consent recorded." : " — consent PENDING (theirs to give)."));
+        save();
+        return name + " named champion (" + kind + ") for the " + (accusedSide ? "accused's" : "court's") + " side in bout " + b.id + "."
+                + (consentNow ? " Consent recorded" + (b.capitalBout ? " — capital-aware: this bout is TO THE DEATH." : ".")
+                        : " They must consent themselves: /justice combat consent " + b.caseId
+                        + (b.capitalBout ? " — and the consent must be capital-aware: this bout is TO THE DEATH (R44)." : "."));
+    }
+
+    /**
+     * Record a fighter's consent to a bout: a named champion's own
+     * act, a civil party's consent (which completes the R42 limb), or
+     * an Anarchist accuser's consent. Capital bouts record the
+     * consent as capital-aware — the consent surface states the
+     * death terms, so consenting IS the informed act (R44).
+     */
+    public String consentToCombat(String idArg, Player player) {
+        BoutRec b = data.boutForCase(idArg);
+        if (b == null) b = data.boutById(idArg);
+        if (b == null) return "No bout on " + idArg + ".";
+        if (b.isTerminal()) return "Bout " + b.id + " is over (" + b.state + ").";
+        String key = player.getUniqueId().toString();
+        boolean done = false;
+        String role = "";
+        if (key.equals(b.accusedChampionKey) && b.accusedChampConsentBoutId.isBlank()) {
+            b.accusedChampConsentBoutId = b.id; b.accusedChampConsentCapitalAware = b.capitalBout; done = true; role = "champion for the accused";
+        } else if (key.equals(b.courtChampionKey) && !key.equals(b.accuserKey) && b.courtChampConsentBoutId.isBlank()) {
+            b.courtChampConsentBoutId = b.id; b.courtChampConsentCapitalAware = b.capitalBout; done = true; role = "champion for the court";
+        } else if (key.equals(b.accuserKey) && b.accuserConsentBoutId.isBlank()) {
+            b.accuserConsentBoutId = b.id; b.accuserConsentCapitalAware = b.capitalBout; done = true; role = "accuser";
+        } else if ("CIVIL".equals(b.kind) && key.equals(b.accusedKey) && b.accusedConsentBoutId.isBlank()) {
+            b.accusedConsentBoutId = b.id; b.accusedConsentCapitalAware = b.capitalBout; done = true; role = "civil party";
+            // Both gates of the limb are now read (R42): consent ×2 + constitution.
+            LawCodeRec code = lawCodeOf(b.faction);
+            if (CombatMath.civilCombatAllowed(govOf(b.faction), combatArticleStateOf(b.faction),
+                    code != null && code.constitutionForbidsCombat, faithForbidsCombat(b.faction), true, true)
+                    && b.transition("SCHEDULED")) {
+                b.scheduledForMillis = System.currentTimeMillis() + cfgI("trial-by-combat.schedule-delay-hours", 24) * 3_600_000L;
+                FactionsHook.FactionInfo f = factions.byId(b.faction);
+                b.presidedBy = anyAuthority(f) ? "HUMAN" : (npcs.available() && npcs.citizensOf(b.faction) > 0 ? "NPC_JUDGE" : "");
+                b.judgeName = "HUMAN".equals(b.presidedBy) ? "" : "NPC_JUDGE".equals(b.presidedBy) ? "citizen judge of " + nameOf(b.faction) : "";
+                ledger(b.faction, "COMBAT", "Civil bout " + b.id + " is SCHEDULED — both parties consented; the arbitration is binding (§J14.2).");
+                annals(b.accuserName + " and " + b.accusedName + " will settle their dispute by combat in " + nameOf(b.faction) + " — binding arbitration.");
+            }
+        }
+        if (!done) {
+            if (key.equals(b.accusedKey) && "DEMANDED".equals(b.state) && "CRIMINAL".equals(b.kind))
+                return "You are the accused — your consent is the wager itself: /justice combat confirm " + b.caseId + ".";
+            return "No consent of yours is awaited on bout " + b.id + " — you are not a named, unconsented fighter on it.";
+        }
+        ledger(b.faction, "COMBAT", player.getName() + " CONSENTS to bout " + b.id + " as " + role
+                + (b.capitalBout ? " — CAPITAL-AWARE: the bout is to the death (R44)." : "."));
+        save();
+        return "Consent recorded — " + player.getName() + " stands as " + role + " in bout " + b.id
+                + (b.capitalBout ? ". You have consented to a bout TO THE DEATH." : ".")
+                + ("SCHEDULED".equals(b.state) ? " The bout is SCHEDULED." : "");
+    }
+
+    /** Withdrawal: the accused takes back their demand (spent, costs nothing), or a champion withdraws (the demand fails back, the withdrawal is recorded). */
+    public String withdrawCombat(String caseId, Player actor) {
+        BoutRec b = data.boutForCase(caseId);
+        if (b == null) b = data.boutById(caseId);
+        if (b == null) return "No bout on " + caseId + ".";
+        if (b.isTerminal()) return "Bout " + b.id + " is already over (" + b.state + ").";
+        CaseRec c = b.caseId.isBlank() ? null : data.caseById(b.caseId);
+        String key = actor.getUniqueId().toString();
+        boolean demander = (key.equals(b.accusedKey) && "ACCUSED".equals(b.demandedBy))
+                || (key.equals(b.accuserKey) && "ACCUSER".equals(b.demandedBy));
+        boolean champion = key.equals(b.accusedChampionKey) || key.equals(b.courtChampionKey);
+        if (!demander && !champion) return "You have nothing to withdraw on bout " + b.id + ".";
+        if (!b.transition("WITHDRAWN")) return "Bout " + b.id + " can no longer be withdrawn (" + b.state + ").";
+        if (champion && !demander) {
+            ChampionRec rec = championRecord(b.faction, key, actor.getName());
+            rec.withdrawals++;
+            b.notes = "champion " + actor.getName() + " withdrew before the bout";
+            returnCaseToEvidence(c);
+            ledger(b.faction, "COMBAT", actor.getName() + " WITHDRAWS as champion from bout " + b.id
+                    + " — the demand fails back to the evidence track; the withdrawal is on their record (§J14.4).");
+            save();
+            return actor.getName() + " withdraws — bout " + b.id + " collapses back to the evidence track. The withdrawal is recorded (a pattern is reputation).";
+        }
+        returnCaseToEvidence(c);
+        ledger(b.faction, "COMBAT", actor.getName() + " withdraws the demand on bout " + b.id + " — spent, at no cost (§J14.7). The evidence track proceeds.");
+        save();
+        return "Demand withdrawn — bout " + b.id + " is spent (one demand per case, ever). The case returns to the evidence track.";
+    }
+
+    // ---------------------------------------------------------- the court's answer (§J14.7)
+
+    /** Collective only: the people's court votes to permit EACH demand — a refused vote is a LAWFUL refusal. */
+    public String recordAssemblyVote(String caseId, Player authority, boolean approve) {
+        CaseRec c = data.caseById(caseId);
+        if (c == null) return "No such case.";
+        BoutRec b = data.boutForCase(c.id);
+        if (b == null || !"AWAITING_COURT".equals(b.state)) return "No demand awaits an answer on case " + c.id + ".";
+        if (!"collective".equals(norm(govOf(c.faction)))) return "Only a Collective's people's court votes on demands (§J14.2).";
+        if (!isAuthority(factions.byId(c.faction), authority.getUniqueId()))
+            return "Only an authority of " + nameOf(c.faction) + " records the assembly's vote.";
+        if (approve) {
+            b.assemblyVote = "APPROVED";
+            ledger(c.faction, "COMBAT", "The people's court APPROVES the combat demand on case " + c.id + " (bout " + b.id + ").");
+            save();
+            return "The assembly approves — the court may now answer and schedule bout " + b.id + ".";
+        }
+        b.assemblyVote = "REFUSED";
+        b.refusalGrounds = "ASSEMBLY_VOTE";
+        b.transition("REFUSED_LAWFUL");
+        returnCaseToEvidence(c);
+        ledger(c.faction, "COMBAT", "The people's court REFUSES the combat demand on case " + c.id + " — a lawful refusal (§J14.7). The evidence track proceeds.");
+        save();
+        return "The assembly refuses — lawful refusal, no cost. Case " + c.id + " proceeds on the evidence.";
+    }
+
+    /** Oligarchy: the accused posts the combat bond for a SERIOUS/CAPITAL demand (§J14.2). */
+    public String postCombatBond(String caseId, Player payer) {
+        CaseRec c = data.caseById(caseId);
+        if (c == null) return "No such case.";
+        BoutRec b = data.boutForCase(c.id);
+        if (b == null || b.isTerminal()) return "No live bout on case " + c.id + " to post a bond against.";
+        if (!c.accusedKey.equals(payer.getUniqueId().toString())) return "Only the accused posts their own combat bond.";
+        if (!CombatMath.combatBondRequired(govOf(c.faction), severityOf(c.severity)))
+            return "No bond is required for this demand (Oligarchy SERIOUS/CAPITAL only, §J14.2).";
+        double amount = bondAmount(c);
+        if (b.bondPosted >= amount) return "The bond is already posted (" + b.bondPosted + ").";
+        if (vault.balance(payer.getUniqueId()) < amount || !vault.withdraw(payer.getUniqueId(), amount))
+            return "You cannot post the " + amount + " bond — money buys the finest champions in the world, but the bond comes first (§J14.2).";
+        factions.treasuryDeposit(c.faction, amount);
+        b.bondPosted = amount;
+        ledger(c.faction, "COMBAT", c.accusedName + " posts the combat bond of " + amount + " on bout " + b.id + " (Oligarchy restriction, §J14.2).");
+        save();
+        return "Bond posted: " + amount + " held by " + nameOf(c.faction) + "'s treasury. It returns on acquittal; it is forfeit on conviction.";
+    }
+
+    /** §J14.5: the officiant's blessing — in a Theocracy a priest MUST bless or the bout does not proceed. No mechanical effect. */
+    public String blessCombatBout(String caseId, Player officiant) {
+        BoutRec b = data.boutForCase(caseId);
+        if (b == null) b = data.boutById(caseId);
+        if (b == null) return "No bout on " + caseId + ".";
+        if (b.isTerminal()) return "Bout " + b.id + " is over.";
+        FactionsHook.FactionInfo f = factions.byId(b.faction);
+        if (!isMember(f, officiant.getUniqueId()) && !isAuthority(f, officiant.getUniqueId()))
+            return "The blessing comes from within " + nameOf(b.faction) + " — its priesthood, not a stranger.";
+        b.blessedBy = officiant.getName();
+        ledger(b.faction, "FAITH", officiant.getName() + " blesses bout " + b.id + " — the blessing is recorded; the gods do not take config values (§J14.5).");
+        save();
+        return "Bout " + b.id + " is blessed by " + officiant.getName() + ". It is recorded in the faith's books; it moves no numbers.";
+    }
+
+    /**
+     * The court answers: accept (the extra gates read — Collective
+     * vote, Anarchist consent, Oligarchy bond, Theocracy blessing —
+     * then the bout schedules) or refuse. A refusal on any ground
+     * outside §J14.7's list is UNLAWFUL: a Crown legitimacy event
+     * (doubled for Fascist codes), a grievance, and the case proceeds
+     * under the machine-trial evidence bar. There is NO sedition
+     * refusal (R43).
+     */
+    public String answerCombatDemand(String caseId, Player authority, boolean accept, String grounds) {
+        CaseRec c = data.caseById(caseId);
+        if (c == null) return "No such case.";
+        BoutRec b = data.boutForCase(c.id);
+        if (b == null || !"AWAITING_COURT".equals(b.state)) return "No demand awaits the court's answer on case " + c.id + ".";
+        if (!isAuthority(factions.byId(c.faction), authority.getUniqueId()))
+            return "Only an authority of " + nameOf(c.faction) + " answers a combat demand.";
+        String gov = govOf(c.faction);
+        if (!accept) {
+            String g = up(grounds);
+            if (CombatMath.refusalLawful(g)) {
+                b.refusalGrounds = g;
+                b.transition("REFUSED_LAWFUL");
+                returnCaseToEvidence(c);
+                ledger(c.faction, "COMBAT", "The court refuses the demand on case " + c.id + " lawfully (" + g + ", §J14.7). The evidence track proceeds.");
+                save();
+                return "Refused lawfully (" + g + ") — no cost attaches. Case " + c.id + " proceeds on the evidence track.";
+            }
+            b.refusalGrounds = g.isBlank() ? "NONE STATED" : g;
+            b.transition("REFUSED_UNLAWFUL");
+            c.combatRefusedUnlawfully = true;
+            returnCaseToEvidence(c);
+            int mult = CombatMath.refusalCostMultiplier(gov);
+            ledger(c.faction, "CROWN-LEGITIMACY", "UNLAWFUL REFUSAL of trial by combat on case " + c.id
+                    + " — legitimacy event AGAINST " + nameOf(c.faction) + " x" + mult
+                    + (mult > 1 ? " (doubled: a Fascist tribunal's honor is the stated reason, §J14.7)" : "") + ".");
+            ledger(c.faction, "GRIEVANCE", c.accusedName + "'s side holds a grievance against " + nameOf(c.faction)
+                    + " for the unlawful refusal (case " + c.id + ") — and the case now proceeds under the MACHINE-TRIAL evidence bar (§J14.7).");
+            annals(nameOf(c.faction) + " refuses " + c.accusedName + "'s lawful demand for trial by combat — an UNLAWFUL REFUSAL, ledgered against its legitimacy.");
+            save();
+            return "That ground is not on §J14.7's lawful list — the refusal is UNLAWFUL. A Crown legitimacy event (x" + mult
+                    + ") and a grievance are ledgered, and case " + c.id + " proceeds under the machine-trial evidence bar.";
+        }
+        if (CombatMath.assemblyVoteRequired(gov) && !"APPROVED".equals(b.assemblyVote))
+            return "The people's court must vote to permit this demand first — /justice combat vote " + c.id + " <yes|no> (§J14.2).";
+        if ("anarchist".equals(norm(gov)) && b.accuserConsentBoutId.isBlank())
+            return "The Anarchist consent limb has not closed — the accuser has not consented (§J14.2). No compulsion exists to answer with.";
+        if (CombatMath.combatBondRequired(gov, severityOf(c.severity)) && b.bondPosted < bondAmount(c))
+            return "The accused must post the combat bond (" + bondAmount(c) + ") before the court schedules — /justice combat bond " + c.id + " (§J14.2).";
+        String r = scheduleBout(b, "HUMAN", authority.getName());
+        save();
+        return r;
+    }
+
+    /**
+     * Schedule a bout whose sides are fielded and consented. The
+     * presiding seat follows R45's precedence — the caller names it:
+     * a human authority, an NPC citizen judge, or "" when a Director
+     * schedules (administration only; the Director never presides).
+     */
+    private String scheduleBout(BoutRec b, String presidedBy, String judgeName) {
+        // Citizen fighters' disposition consent is evaluated at scheduling (§J14.4).
+        for (boolean side : new boolean[]{true, false}) {
+            String fk = fighterKey(b, side);
+            if (fk.isBlank() || !fk.startsWith("npc:")) continue;
+            boolean champ = side ? !b.accusedChampionKey.isBlank() : !b.courtChampionKey.isBlank();
+            boolean recorded = side ? (champ ? !b.accusedChampConsentBoutId.isBlank() : !b.accusedConsentBoutId.isBlank())
+                    : (champ ? !b.courtChampConsentBoutId.isBlank() : !b.accuserConsentBoutId.isBlank());
+            if (recorded) continue;
+            if (!citizenConsents(b, fk, fighterKey(b, !side))) continue;
+            if (side) { if (champ) { b.accusedChampConsentBoutId = b.id; b.accusedChampConsentCapitalAware = b.capitalBout; }
+                        else { b.accusedConsentBoutId = b.id; b.accusedConsentCapitalAware = b.capitalBout; } }
+            else { if (champ) { b.courtChampConsentBoutId = b.id; b.courtChampConsentCapitalAware = b.capitalBout; }
+                   else { b.accuserConsentBoutId = b.id; b.accuserConsentCapitalAware = b.capitalBout; } }
+        }
+        if (!sideReady(b, true))
+            return "The accused's side is not fielded with recorded consent — a champion must consent to THIS bout"
+                    + (b.capitalBout ? ", capital-aware (a standing consent NEVER covers a death bout, R44)" : "") + ".";
+        if (!sideReady(b, false))
+            return "The court has not fielded a consented fighter — name one (/justice combat champion " + b.caseId + " <name>)"
+                    + (b.capitalBout ? "; a death bout needs FRESH capital-aware consent, standing consent does not cover it (R44)" : "") + ".";
+        String fa = fighterKey(b, true), fc = fighterKey(b, false);
+        if (!CombatMath.kinPairingOk(fa, fc, kinPairs()))
+            return "Kin never fight kin (§J14.4) — the pairing " + fighterName(b, true) + " vs " + fighterName(b, false) + " is refused by the referee.";
+        if ("theocracy".equals(norm(govOf(b.faction))) && b.blessedBy.isBlank())
+            return "A priest must bless this ordeal or it does not proceed — an unblessed ordeal is just a fight (§J14.5). /justice combat bless " + b.caseId;
+        b.presidedBy = presidedBy;
+        b.judgeName = judgeName;
+        b.scheduledForMillis = System.currentTimeMillis() + cfgI("trial-by-combat.schedule-delay-hours", 24) * 3_600_000L;
+        if (!b.transition("SCHEDULED")) return "Bout " + b.id + " cannot be scheduled from " + b.state + ".";
+        ledger(b.faction, "COMBAT", "Bout " + b.id + " SCHEDULED: " + fighterName(b, true) + " vs " + fighterName(b, false)
+                + (b.capitalBout ? " — TO THE DEATH" : "") + ", court kit " + cfgS("trial-by-combat.combat-kit", "justice.combat-kit")
+                + ", presiding: " + (presidedBy.isBlank() ? "the mechanical referee (Director scheduled only)" : presidedBy + " " + judgeName) + ".");
+        annals("Trial by combat in " + nameOf(b.faction) + ": " + fighterName(b, true) + " vs " + fighterName(b, false)
+                + " for case " + b.caseId + (b.capitalBout ? " — a death bout." : "."));
+        return "Bout " + b.id + " SCHEDULED: " + fighterName(b, true) + " vs " + fighterName(b, false)
+                + (b.capitalBout ? " — TO THE DEATH." : ".") + " The referee is Tournaments §T5's, cited whole; the court kit is "
+                + cfgS("trial-by-combat.combat-kit", "justice.combat-kit") + ".";
+    }
+
+    // ---------------------------------------------------------- resolution (§J14.6)
+
+    /** Record the referee's result on a scheduled criminal bout (authority-held surface; the sim path calls resolveBout directly). */
+    public String resolveCombatBout(String caseId, String result, Player reporter) {
+        CaseRec c = data.caseById(caseId);
+        if (c == null) return "No such case.";
+        BoutRec b = data.boutForCase(c.id);
+        if (b == null) return "No bout stands on case " + c.id + ".";
+        if (!"SCHEDULED".equals(b.state)) return "Bout " + b.id + " is not scheduled (" + b.state + ") — the referee has nothing to judge yet.";
+        if (!isAuthority(factions.byId(c.faction), reporter.getUniqueId()))
+            return "Only an authority of " + nameOf(c.faction) + " records the referee's result. (No admin surface can order, judge or void a bout — §J14.9.)";
+        return resolveBout(b, up(result), "HUMAN", reporter.getName());
+    }
+
+    private String resolveBout(BoutRec b, String result, String presidedBy, String judgeName) {
+        CaseRec c = b.caseId.isBlank() ? null : data.caseById(b.caseId);
+        long now = System.currentTimeMillis();
+        b.result = result;
+        b.resolvedAtMillis = now;
+        if (b.presidedBy.isBlank()) { b.presidedBy = presidedBy; b.judgeName = judgeName; }
+        String judge = b.judgeName == null || b.judgeName.isBlank() ? presidedBy : b.judgeName;
+        switch (result) {
+            case "DRAW" -> {
+                b.transition("DRAWN");
+                b.outcome = "RETURN_TO_EVIDENCE";
+                returnCaseToEvidence(c);
+                ledger(b.faction, "COMBAT", "Bout " + b.id + " is a DRAW — the god gave no answer. Case "
+                        + (c == null ? "" : c.id) + " returns to the evidence track; the demand is spent.");
+                annals("The ordeal for " + (c == null ? "" : c.accusedName) + " in " + nameOf(b.faction) + " ends in a draw — no answer from the god.");
+                save();
+                return "Draw — the god gave no answer. The case returns to the evidence track; the demand is spent.";
+            }
+            case "ACCUSED_NO_SHOW" -> {
+                b.transition("FORFEIT_ACCUSED");
+                b.outcome = "RETURN_TO_EVIDENCE";
+                returnCaseToEvidence(c);
+                ledger(b.faction, "COMBAT", "Bout " + b.id + ": the accused's side did not come — the demand is WAIVED, the evidence track proceeds (§J14.6).");
+                save();
+                return "Accused-side forfeit — the demand is waived and the evidence track proceeds.";
+            }
+            case "COURT_NO_SHOW" -> {
+                b.transition("FORFEIT_COURT");
+                b.outcome = "COURT_FORFEIT_ACQUIT";
+                renown(b, "ACCUSED_WIN");
+                if (c != null) acquitByCombat(c, b, "COURT_FORFEIT_ACQUIT", judge);
+                ledger(b.faction, "COMBAT", "Bout " + b.id + ": the COURT did not come — ACQUITTAL. The court was asked and did not come (§J14.6).");
+                annals((c == null ? "" : c.accusedName) + " is ACQUITTED in " + nameOf(b.faction) + " — the court failed to appear for its own ordeal.");
+                save();
+                return "The court did not come — ACQUITTED. Custody released, warrants lift.";
+            }
+            case "ACCUSED_WIN", "ACCUSED_LOSS" -> {
+                b.transition("RESOLVED");
+                CombatMath.Outcome outcome = CombatMath.resolveOutcome(result,
+                        CombatMath.stateSecurityCapital(b.offenseId, b.sealedDeath));
+                b.outcome = outcome.name();
+                renown(b, result);
+                championDeathCheck(b, result);
+                if (c != null && "ACCUSED_LOSS".equals(result)) data.combatLossAt.put(c.accusedKey, now);
+                bondDisposition(b, c, outcome);
+                String summary;
+                switch (outcome) {
+                    case ACQUIT -> {
+                        if (c != null) {
+                            acquitByCombat(c, b, "ACQUITTED_BY_COMBAT", judge);
+                            if ("ACCUSER".equals(b.demandedBy)) {
+                                c.prosecutorStain = b.accuserName + " — demanded trial by combat and LOST: false-accusation record (§J14.3)";
+                                ledger(b.faction, "GRIEVANCE", b.accuserName + " takes a false-accusation record — the accused's side holds the grievance (§J14.3).");
+                            }
+                        }
+                        summary = (c == null ? "" : c.accusedName) + " WINS the ordeal — ACQUITTED BY COMBAT. The evidence record is sealed, never re-prosecutable for the same act.";
+                    }
+                    case COMMUTE_TO_LIFE -> {
+                        if (c != null) {
+                            c.verdict = "GUILTY";
+                            c.byCombat = true;
+                            c.combatOutcome = "COMMUTED_TO_LIFE";
+                            c.combatLifeSentence = true;
+                            applySentence(c, "LIFE", 0, 0, 0, judge, false);
+                        }
+                        summary = (c == null ? "" : c.accusedName) + " WINS the ordeal — but this is a state-security capital case (R43): the death sentence is COMMUTED TO LIFE IMPRISONMENT. The god spared the neck, not the freedom. Final and unappealable both ways.";
+                    }
+                    default -> { // EXECUTE_SEALED
+                        if (c != null) {
+                            c.verdict = "GUILTY";
+                            c.byCombat = true;
+                            c.combatOutcome = "SEALED_EXECUTED";
+                            applySentence(c, b.sealedKind, b.sealedFine, b.sealedTermDays, b.sealedTermMinutes, judge, false);
+                            String gov = norm(govOf(b.faction));
+                            if (gov.equals("theocracy"))
+                                ledger(b.faction, "FAITH", c.accusedName + " is recorded GOD-JUDGED by the faith (case " + c.id + ") — a standing record, NO extra sentence (§J14.6).");
+                            else if (gov.equals("fascist") || gov.equals("junta"))
+                                ledger(b.faction, "COMBAT", c.accusedName + " carries the dishonor record of a lost ordeal (case " + c.id + ") — officials-visible, NO extra sentence (§J14.6).");
+                        }
+                        summary = (c == null ? "" : c.accusedName) + " LOSES the ordeal — the SEALED sentence executes exactly as recorded: "
+                                + sealedText(b) + ". No doubling, ever (§J14.6).";
+                    }
+                }
+                ledger(b.faction, "COMBAT", "Bout " + b.id + " (" + fighterName(b, true) + " vs " + fighterName(b, false) + "): " + summary);
+                annals("Verdict BY COMBAT in " + nameOf(b.faction) + " — " + summary);
+                save();
+                return summary;
+            }
+            default -> { return "Result must be ACCUSED_WIN, ACCUSED_LOSS, DRAW, ACCUSED_NO_SHOW or COURT_NO_SHOW."; }
+        }
+    }
+
+    /** The acquittal path, shared by a won bout and a court forfeit: verdict replaced, record sealed, custody released (§J14.6). */
+    private void acquitByCombat(CaseRec c, BoutRec b, String outcomeLabel, String judge) {
+        c.verdict = "NOT_GUILTY";
+        c.state = "ACQUITTED";
+        c.byCombat = true;
+        c.combatOutcome = outcomeLabel;
+        c.decidedBy = judge;
+        c.decidedAtMillis = System.currentTimeMillis();
+        OffenseRec o = data.offenseById(c.offenseRecId);
+        if (o != null) o.status = "CLOSED";
+        releaseLinkedCustody(c, "RELEASED");
+    }
+
+    /** Renown (§J14.4/§T8): both fighters' records move — wins weigh, losses tell. */
+    private void renown(BoutRec b, String result) {
+        String winnerKey = "ACCUSED_WIN".equals(result) ? fighterKey(b, true) : fighterKey(b, false);
+        String loserKey = "ACCUSED_WIN".equals(result) ? fighterKey(b, false) : fighterKey(b, true);
+        if (!winnerKey.isBlank()) {
+            ChampionRec w = championRecord(b.faction, winnerKey, "ACCUSED_WIN".equals(result) ? fighterName(b, true) : fighterName(b, false));
+            w.wins++; w.lastBoutAtMillis = System.currentTimeMillis();
+        }
+        if (!loserKey.isBlank()) {
+            ChampionRec l = championRecord(b.faction, loserKey, "ACCUSED_WIN".equals(result) ? fighterName(b, false) : fighterName(b, true));
+            l.losses++; l.lastBoutAtMillis = System.currentTimeMillis();
+        }
+    }
+
+    /**
+     * A champion's death (§J14.4): possible only in a capital bout.
+     * Ledgered as death-in-ordeal with the case named, the estate and
+     * household consequences run on the NPCs side, and the fielding
+     * faction owes honor compensation. The champion's death is NEVER
+     * added to the accused's sentence — a principal's own death in a
+     * capital bout is the sentence's business (the execution), not
+     * this ledger.
+     */
+    private void championDeathCheck(BoutRec b, String result) {
+        if (!b.capitalBout) return;
+        boolean accusedSideLost = "ACCUSED_LOSS".equals(result);
+        boolean loserIsChampion = accusedSideLost ? !b.accusedChampionKey.isBlank() : !b.courtChampionKey.isBlank();
+        if (!loserIsChampion) return;
+        String loserKey = fighterKey(b, accusedSideLost);
+        String loserName = fighterName(b, accusedSideLost);
+        if (isPlayerKey(loserKey)) {
+            ledger(b.faction, "COMBAT", loserName + " falls in the ordeal (bout " + b.id + ") — a player, returned by the world's mercy; the death is on the bout record.");
+            return;
+        }
+        deathLedger(b.faction, loserName, "death-in-ordeal (case " + b.caseId + ", bout " + b.id + ")");
+        ledger(b.faction, "COMBAT", loserName + " DIES in the ordeal (bout " + b.id + ") — death-in-ordeal. Honor compensation of "
+                + cfg("trial-by-combat.champion-death-compensation", 250) + " is owed to the household by the faction that fielded them (§J14.4, the weregild pattern).");
+        annals(loserName + " dies in trial by combat in " + nameOf(b.faction) + " — the ordeal claims its price.");
+    }
+
+    /** The Oligarchy bond's disposition: returned on acquittal, forfeit to the treasury on conviction (commutation included). */
+    private void bondDisposition(BoutRec b, CaseRec c, CombatMath.Outcome outcome) {
+        if (b.bondPosted <= 0 || c == null) return;
+        if (outcome == CombatMath.Outcome.ACQUIT || outcome == CombatMath.Outcome.COURT_FORFEIT_ACQUIT) {
+            double paid = 0;
+            UUID accused = parseUuid(c.accusedKey);
+            if (accused != null) paid = payFromTreasury(b.faction, accused, b.bondPosted);
+            ledger(b.faction, "COMBAT", "The combat bond on bout " + b.id + " is RETURNED (" + paid + " paid of " + b.bondPosted + " posted).");
+        } else {
+            ledger(b.faction, "COMBAT", "The combat bond on bout " + b.id + " (" + b.bondPosted + ") is FORFEIT to " + nameOf(b.faction) + "'s treasury.");
+        }
+        b.bondPosted = 0;
+    }
+
+    // ---------------------------------------------------------- the civil limb (R42)
+
+    /**
+     * Republic civil limb / Anarchist circle: one party demands
+     * binding-arbitration combat against another PLAYER. Gate (a) —
+     * both parties consent — completes in consentToCombat; gate (b) —
+     * the constitution does not forbid the ordeal — is read here.
+     * Technocracy has no limb at all (R47).
+     */
+    public String demandCivilCombat(Player partyA, String otherName, String dispute) {
+        FactionsHook.FactionInfo f = factions.factionOf(partyA.getUniqueId());
+        if (f == null) return "Civil arbitration rides on a faction's law article — you are in no faction.";
+        Player partyB = Bukkit.getPlayerExact(otherName);
+        if (partyB == null) return "The other party must be online to be asked — consent cannot be taken from an empty chair.";
+        if (partyB.equals(partyA)) return "You cannot arbitrate against yourself.";
+        String gov = govOf(f.id());
+        if ("technocracy".equals(norm(gov)))
+            return "Technocracy gets NO duels at all (R47) — not criminal, not civil, no limb, no exception.";
+        LawCodeRec code = lawCodeOf(f.id());
+        if (code != null && code.constitutionForbidsCombat)
+            return nameOf(f.id()) + "'s constitution forbids the ordeal entirely — the civil limb is closed (R42 gate b).";
+        if (faithForbidsCombat(f.id()))
+            return "The state faith forbids the ordeal (§J14.1) — the civil limb is greyed by doctrine.";
+        if (!"republic".equals(norm(gov)) && !"anarchist".equals(norm(gov))
+                && CombatMath.effectiveArticleState(gov, code == null ? "" : code.combatArticleState).equals("DISABLED"))
+            return nameOf(f.id()) + "'s trial-by-combat article is DISABLED — the civil limb rides on the article (§J14.2).";
+        long now = System.currentTimeMillis();
+        BoutRec b = new BoutRec("B-" + (++data.boutSeq), "", f.id(), "CIVIL", now);
+        b.demandedBy = "ACCUSER";
+        b.demandOrigin = "HUMAN";
+        b.accuserKey = partyA.getUniqueId().toString();
+        b.accuserName = partyA.getName();
+        b.accusedKey = partyB.getUniqueId().toString();
+        b.accusedName = partyB.getName();
+        b.offenseId = "civil-dispute";
+        b.dispute = dispute == null ? "" : dispute;
+        b.accuserConsentBoutId = b.id; // demanding IS party A's consent
+        data.bouts.add(b);
+        ledger(f.id(), "COMBAT", partyA.getName() + " demands CIVIL COMBAT arbitration against " + partyB.getName()
+                + " (bout " + b.id + (b.dispute.isBlank() ? "" : ", re: " + b.dispute) + ") — parties fight personally; both must consent (R42).");
+        notifyPlayer(b.accusedKey, partyA.getName() + " demands to settle a dispute by combat (binding arbitration, bout " + b.id
+                + "). Consent with /justice combat consent " + b.id + " — or refuse by silence; no consent, no bout.");
+        save();
+        return "Civil combat demanded (bout " + b.id + ") against " + partyB.getName()
+                + ". Both parties fight PERSONALLY — no champions. It schedules only when " + partyB.getName()
+                + " consents: /justice combat consent " + b.id + ". The result is binding arbitration.";
+    }
+
+    /** Record a civil bout's result: a party or a faction authority reports who won; the arbitration is binding. */
+    public String resolveCivilCombat(String boutId, String winnerSpec, Player reporter) {
+        BoutRec b = data.boutById(boutId);
+        if (b == null || !"CIVIL".equals(b.kind)) return "No civil bout " + boutId + ".";
+        if (!"SCHEDULED".equals(b.state)) return "Civil bout " + b.id + " is not scheduled (" + b.state + ").";
+        String rk = reporter.getUniqueId().toString();
+        FactionsHook.FactionInfo f = factions.byId(b.faction);
+        if (!rk.equals(b.accuserKey) && !rk.equals(b.accusedKey) && !isAuthority(f, reporter.getUniqueId()))
+            return "A party to the bout, or an authority of " + nameOf(b.faction) + ", records the arbitration's result.";
+        String w = norm(winnerSpec);
+        boolean aWins = w.equals("a") || w.equals(norm(b.accuserName)) || w.equals(b.accuserKey);
+        boolean bWins = w.equals("b") || w.equals(norm(b.accusedName)) || w.equals(b.accusedKey);
+        if (!aWins && !bWins) return "Name the winner: " + b.accuserName + " or " + b.accusedName + ".";
+        b.result = aWins ? "PARTY_A_WIN" : "PARTY_B_WIN";
+        b.outcome = aWins ? "CIVIL_A_WINS" : "CIVIL_B_WINS";
+        b.resolvedAtMillis = System.currentTimeMillis();
+        b.transition("RESOLVED");
+        ChampionRec winner = championRecord(b.faction, aWins ? b.accuserKey : b.accusedKey, aWins ? b.accuserName : b.accusedName);
+        winner.wins++; winner.lastBoutAtMillis = b.resolvedAtMillis;
+        ChampionRec loser = championRecord(b.faction, aWins ? b.accusedKey : b.accuserKey, aWins ? b.accusedName : b.accuserName);
+        loser.losses++; loser.lastBoutAtMillis = b.resolvedAtMillis;
+        String line = "Civil combat " + b.id + ": " + (aWins ? b.accuserName : b.accusedName) + " prevails over "
+                + (aWins ? b.accusedName : b.accuserName) + " — the arbitration is BINDING" + (b.dispute.isBlank() ? "." : " (re: " + b.dispute + ").");
+        ledger(b.faction, "COMBAT", line);
+        annals(line);
+        save();
+        return line;
+    }
+
+    // ---------------------------------------------------------- the standing champion (§J14.4)
+
+    /** Set (or clear, spec "none") the faction's standing champion — the court's default sword, alongside the Sheriff desk. */
+    public String setStandingChampion(Player actor, String spec) {
+        FactionsHook.FactionInfo f = factions.factionOf(actor.getUniqueId());
+        if (f == null) return "You are not in a faction.";
+        if (!isAuthority(f, actor.getUniqueId())) return "Only an authority of " + f.name() + " posts the faction champion.";
+        for (ChampionRec r : data.champions) if (f.id().equals(r.faction)) r.standing = false;
+        if (spec == null || norm(spec).equals("none") || norm(spec).equals("clear")) {
+            ledger(f.id(), "COMBAT", f.name() + "'s Champion posting stands VACANT [by " + actor.getName() + "].");
+            save();
+            return f.name() + "'s Champion posting is vacant — the court fields whom it can, bout by bout.";
+        }
+        String s = spec.trim(), low = norm(s);
+        String key, name, kind;
+        if (low.equals("self")) { key = actor.getUniqueId().toString(); name = actor.getName(); kind = "PLAYER"; }
+        else if (low.startsWith("npc:")) {
+            String npcId = s.substring(4).trim();
+            key = "npc:" + npcId;
+            String cn = npcs.available() ? npcs.citizenName(npcId) : null;
+            name = cn == null || cn.isBlank() ? npcId : cn;
+            kind = "CITIZEN";
+        } else {
+            Player t = Bukkit.getPlayerExact(s);
+            if (t == null) return "No champion named '" + spec + "' — an online player, self, npc:<citizen id>, or none.";
+            key = t.getUniqueId().toString(); name = t.getName(); kind = "PLAYER";
+        }
+        ChampionRec rec = championRecord(f.id(), key, name);
+        rec.kind = kind;
+        rec.standing = true;
+        rec.standingConsent = true; // the posting carries blanket consent to ORDINARY bouts — never capital (R44)
+        ledger(f.id(), "COMBAT", name + " is posted STANDING CHAMPION of " + f.name() + " [by " + actor.getName()
+                + "] — renown " + rec.renown() + " (" + rec.wins + "W/" + rec.losses + "L).");
+        save();
+        return name + " is " + f.name() + "'s standing champion. Their blanket consent covers ordinary bouts; a CAPITAL bout still takes fresh capital-aware consent (R44).";
+    }
+
+    // ---------------------------------------------------------- readouts
+
+    /** The §J14.11 status readout for a case or bout — the same lines back the GUI panel and the text command. */
+    public List<String> combatStatusLines(String idArg) {
+        List<String> lines = new ArrayList<>();
+        BoutRec b = data.boutById(idArg);
+        CaseRec c = data.caseById(idArg);
+        if (b == null && c != null) b = data.boutForCase(c.id);
+        if (b == null) {
+            if (c == null) { lines.add("No case or bout '" + idArg + "'."); return lines; }
+            String gov = govOf(c.faction);
+            boolean faithForbids = faithForbidsCombat(c.faction);
+            boolean allowed = CombatMath.trialByCombatAllowed(gov, combatArticleStateForCase(c), severityOf(c.severity), faithForbids)
+                    && CombatMath.demandTimely(c.state) && c.verdict.isBlank();
+            lines.add("Case " + c.id + " — no combat demand stands.");
+            lines.add(" Government: " + gov + " (" + CombatMath.matrixPosition(gov) + ") · article: " + combatArticleStateForCase(c)
+                    + " · band: " + c.severity + (faithForbids ? " · state faith FORBIDS the ordeal" : ""));
+            lines.add(allowed ? " The accused MAY demand: /justice combat demand " + c.id
+                    : " Demand would fail: " + combatIneligibleReason(c, gov, faithForbids));
+            return lines;
+        }
+        lines.add("Bout " + b.id + " — " + b.kind + ", state " + b.state + (b.caseId.isBlank() ? "" : ", case " + b.caseId));
+        if ("CIVIL".equals(b.kind)) {
+            lines.add(" Parties: " + b.accuserName + " vs " + b.accusedName + " (personal — no champions)"
+                    + (b.dispute.isBlank() ? "" : " · re: " + b.dispute));
+            lines.add(" Consents: " + b.accuserName + " " + (b.accuserConsentBoutId.isBlank() ? "—" : "YES")
+                    + " · " + b.accusedName + " " + (b.accusedConsentBoutId.isBlank() ? "awaited" : "YES"));
+        } else {
+            lines.add(" Charge: " + LawMath.label(b.offenseId) + " (" + b.severity + ") · demanded by " + b.demandedBy
+                    + " · evidence shown " + b.evidenceShown);
+            lines.add(" Sealed sentence (the wager): " + sealedText(b) + (b.capitalBout ? " · CAPITAL BOUT — to the death" : ""));
+            lines.add(" Accused's side: " + fighterName(b, true) + " (" + b.accusedChampionKind + ")"
+                    + " · Court's side: " + fighterName(b, false) + " (" + b.courtChampionKind + ")");
+            lines.add(" Consents: accused " + (b.accusedConsentBoutId.isBlank() ? "awaited" : "recorded")
+                    + " · accused's champion " + (b.accusedChampionKey.isBlank() ? "—" : b.accusedChampConsentBoutId.isBlank() ? "AWAITED" : "recorded")
+                    + " · court's champion " + (b.courtChampionKey.isBlank() ? "not fielded" : b.courtChampConsentBoutId.isBlank() ? "standing/fresh read at scheduling" : "recorded"));
+            if (b.bondPosted > 0) lines.add(" Bond posted: " + b.bondPosted);
+            if (!b.assemblyVote.isBlank()) lines.add(" Assembly vote: " + b.assemblyVote);
+            if (!b.blessedBy.isBlank()) lines.add(" Blessed by " + b.blessedBy);
+            if (!b.refusalGrounds.isBlank()) lines.add(" Refusal grounds: " + b.refusalGrounds);
+        }
+        if ("SCHEDULED".equals(b.state))
+            lines.add(" Scheduled for " + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm").format(new java.util.Date(b.scheduledForMillis))
+                    + " · presiding: " + (b.presidedBy.isBlank() ? "mechanical referee (Director scheduled only, §J14.9)" : b.presidedBy + " " + b.judgeName));
+        if (!b.result.isBlank()) lines.add(" Result: " + b.result + " → " + b.outcome);
+        return lines;
+    }
+
+    // ---------------------------------------------------------- the daily combat pass (§J14.9)
+
+    /**
+     * The Director's ONLY combat work, all of it administration:
+     * citizen-disposition demands ORIGINATE from citizens (never the
+     * Director); unconfirmed demands lapse; demands the court never
+     * fielded anyone against go UNANSWERED; citizen-demanded bouts
+     * with no human authority to take them are SCHEDULED (precedence:
+     * human -> NPC judge -> Director scheduling, R45); and a
+     * scheduled citizen-vs-citizen bout whose hour has come resolves
+     * through the mechanical referee (REAL_THEN_SIM, §J14.5). A bout
+     * involving a PLAYER is never simmed.
+     */
+    private void dailyCombat() {
+        long now = System.currentTimeMillis();
+        dailyCitizenCombatDemands(now);
+        for (BoutRec b : new ArrayList<>(data.bouts)) {
+            if (!b.isActive()) continue;
+            CaseRec c = b.caseId.isBlank() ? null : data.caseById(b.caseId);
+            if ("DEMANDED".equals(b.state) && "CRIMINAL".equals(b.kind)
+                    && CombatMath.unansweredDemand(b.demandedAtMillis + answerWindowMillis(), now)) {
+                b.transition("WITHDRAWN");
+                b.notes = "demand lapsed unconfirmed";
+                returnCaseToEvidence(c);
+                ledger(b.faction, "COMBAT", "The demand on case " + b.caseId + " lapsed unconfirmed — nothing was wagered, nothing is spent but the demand itself.");
+                continue;
+            }
+            if ("AWAITING_COURT".equals(b.state) && c != null && fighterKey(b, false).isBlank()
+                    && CombatMath.unansweredDemand(b.answerByMillis, now)) {
+                b.transition("UNANSWERED");
+                returnCaseToEvidence(c);
+                ledger(b.faction, "COMBAT", "The demand on case " + c.id + " is UNANSWERED — the court fielded no one within the window. "
+                        + "The case returns to the evidence track: not an acquittal (the god was never properly asked), not a refusal (§J14.4).");
+                continue;
+            }
+            if ("AWAITING_COURT".equals(b.state) && c != null && "CITIZEN".equals(b.demandOrigin)) {
+                FactionsHook.FactionInfo f = factions.byId(b.faction);
+                if (!anyAuthority(f)) { // humans first (R45 precedence): a faction WITH authority answers its own demands
+                    if (b.courtChampionKey.isBlank()) {
+                        ChampionRec sc = data.standingChampion(b.faction);
+                        if (sc != null) { b.courtChampionKey = sc.subjectKey; b.courtChampionName = sc.subjectName; b.courtChampionKind = sc.kind; }
+                    }
+                    if (!"theocracy".equals(norm(govOf(b.faction))) || !b.blessedBy.isBlank()) {
+                        boolean npcJudge = npcs.available() && npcs.citizensOf(b.faction) > 0;
+                        scheduleBout(b, npcJudge ? "NPC_JUDGE" : "", npcJudge ? "citizen judge of " + nameOf(b.faction) : "");
+                        if ("SCHEDULED".equals(b.state))
+                            ledger(b.faction, "COMBAT", "The Director SCHEDULES bout " + b.id + " — administration only; originating and judging are never the Director's (§J14.9).");
+                    }
+                }
+                continue;
+            }
+            if ("SCHEDULED".equals(b.state) && c != null && b.scheduledForMillis > 0 && now >= b.scheduledForMillis
+                    && !isPlayerKey(fighterKey(b, true)) && !isPlayerKey(fighterKey(b, false))) {
+                double p = simWinChance(b);
+                String result = ThreadLocalRandom.current().nextDouble() < p ? "ACCUSED_WIN" : "ACCUSED_LOSS";
+                resolveBout(b, result, b.presidedBy.isBlank() ? "NPC_JUDGE" : b.presidedBy,
+                        b.judgeName == null || b.judgeName.isBlank() ? "the mechanical referee" : b.judgeName);
+            }
+        }
+    }
+
+    /** Citizen disposition originates demands (§J14.9): a citizen accused in a SERIOUS/CAPITAL case, facing strong evidence, may wager. */
+    private void dailyCitizenCombatDemands(long now) {
+        for (CaseRec c : new ArrayList<>(data.cases)) {
+            if (!"OPEN".equals(c.state) && !"AWAITING_HUMAN".equals(c.state)) continue;
+            if (isPlayerKey(c.accusedKey) || !c.verdict.isBlank()) continue;
+            if (data.boutForCase(c.id) != null) continue;
+            JusticeMath.Severity sev = severityOf(c.severity);
+            if (sev != JusticeMath.Severity.SERIOUS && sev != JusticeMath.Severity.CAPITAL) continue;
+            String gov = govOf(c.faction);
+            CombatMath.Position pos = CombatMath.matrixPosition(gov);
+            if (pos != CombatMath.Position.EMBRACED && pos != CombatMath.Position.PERMITTED) continue;
+            if (!CombatMath.trialByCombatAllowed(gov, combatArticleStateForCase(c), sev, faithForbidsCombat(c.faction))) continue;
+            if (evidenceOfCase(c) < cfg("trial-by-combat.citizen-demand-evidence", 60)) continue;
+            Seal seal = sealFor(c);
+            if (!CombatMath.seditionDemandAllowed(c.offenseId, seal.death())) continue;
+            BoutRec b = new BoutRec("B-" + (++data.boutSeq), c.id, c.faction, "CRIMINAL", now);
+            b.offenseId = c.offenseId;
+            b.severity = c.severity;
+            b.accusedKey = c.accusedKey;
+            b.accusedName = c.accusedName;
+            b.sealedKind = seal.kind();
+            b.sealedFine = seal.fine();
+            b.sealedTermDays = seal.days();
+            b.sealedTermMinutes = seal.minutes();
+            b.sealedDeath = seal.death();
+            b.evidenceShown = evidenceOfCase(c);
+            b.capitalBout = CombatMath.deathBout(sev, cfgB("trial-by-combat.capital-death-bouts", true));
+            b.answerByMillis = now + answerWindowMillis();
+            b.demandedBy = "ACCUSED";
+            b.demandOrigin = "CITIZEN"; // the demand is the CITIZEN's, by disposition — never the Director's (§J14.9)
+            b.accusedConsentBoutId = b.id; // disposition IS the citizen's confirmation
+            b.accusedConsentCapitalAware = b.capitalBout;
+            b.transition("AWAITING_COURT");
+            data.bouts.add(b);
+            c.combatDemanded = true;
+            c.state = "COMBAT_PENDING";
+            ledger(c.faction, "COMBAT", c.accusedName + " (citizen) demands TRIAL BY COMBAT by disposition on " + LawMath.label(c.offenseId)
+                    + " (case " + c.id + ", bout " + b.id + ") — sealed sentence: " + sealedText(b) + ".");
+        }
+    }
+
+    /** REAL_THEN_SIM (§J14.5): a citizen bout sims on renown — the famous champion is a real strategic asset. */
+    private double simWinChance(BoutRec b) {
+        ChampionRec a = data.championOf(b.faction, fighterKey(b, true));
+        ChampionRec d = data.championOf(b.faction, fighterKey(b, false));
+        int ra = a == null ? 0 : a.renown();
+        int rd = d == null ? 0 : d.renown();
+        return Math.max(0.1, Math.min(0.9, 0.5 + (ra - rd) * 0.02));
     }
 
     // ------------------------------------------------------------------
@@ -1733,6 +2882,8 @@ public final class JusticeManager {
         long warrants = data.offenses.stream().filter(o -> "WARRANT".equals(o.status)).count();
         long openCases = data.cases.stream().filter(c -> "OPEN".equals(c.state) || "AWAITING_HUMAN".equals(c.state)).count();
         long machine = data.cases.stream().filter(c -> "MACHINE_SENTENCED".equals(c.state) || "UNDER_REVIEW".equals(c.state)).count();
+        long combatPending = data.bouts.stream().filter(b -> b.isActive() && !"SCHEDULED".equals(b.state)).count();
+        long combatScheduled = data.bouts.stream().filter(b -> "SCHEDULED".equals(b.state)).count();
         long held = data.custody.stream().filter(c -> "HELD".equals(c.status)).count();
         long facs = data.facilities.stream().filter(f -> "ACTIVE".equals(f.status)).count();
         long contracts = data.contracts.stream().filter(c -> "ACTIVE".equals(c.status)).count();
@@ -1740,6 +2891,7 @@ public final class JusticeManager {
                 + " (" + openOff + " open, " + warrants + " warrant) | cases " + data.cases.size()
                 + " (" + openCases + " awaiting, " + machine + " machine/review) | custody held " + held
                 + " | facilities " + facs + " | contracts " + contracts
+                + " | combat: " + combatPending + " demand(s) pending, " + combatScheduled + " bout(s) scheduled (§J14)"
                 + " | ledger " + data.ledger.size() + " lines, deaths ledger " + data.deathsLedger.size() + ".";
     }
 
@@ -1915,6 +3067,7 @@ public final class JusticeManager {
     public void runDailyCycle() {
         importNpcsRecords();
         dailyColdCases();
+        dailyCombat();
         dailyFallbackJurisdiction();
         dailyCitizenDirector();
         dailyCustody();
@@ -1954,6 +3107,9 @@ public final class JusticeManager {
         for (CaseRec c : new ArrayList<>(data.cases)) {
             if (!"OPEN".equals(c.state) && !"AWAITING_HUMAN".equals(c.state)) continue;
             if (!isPlayerKey(c.accusedKey) || !c.verdict.isBlank()) continue;
+            // §J14.9 NEVER #3: a lawful combat demand pending SUSPENDS machine
+            // sentencing — the docket stays AWAITING HUMAN AUTHORITY.
+            if (data.activeBoutForCase(c.id) != null) { c.state = "AWAITING_HUMAN"; continue; }
             FactionsHook.FactionInfo f = factions.byId(c.faction);
             boolean anyAuth = anyAuthority(f);
             double hours = (now - c.docketedAtMillis) / 3_600_000.0;
@@ -1972,6 +3128,7 @@ public final class JusticeManager {
         for (CaseRec c : new ArrayList<>(data.cases)) {
             if (!"OPEN".equals(c.state) && !"AWAITING_HUMAN".equals(c.state)) continue;
             if (isPlayerKey(c.accusedKey) || !c.verdict.isBlank()) continue;
+            if (data.activeBoutForCase(c.id) != null) continue; // §J14.9: a pending ordeal is a live process, not an abandoned docket
             JusticeMath.Severity sev = severityOf(c.severity);
             if (sev != JusticeMath.Severity.MINOR && sev != JusticeMath.Severity.MODERATE) continue;
             machineTrial(c, "NONE", false);

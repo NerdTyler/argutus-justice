@@ -99,6 +99,31 @@ public final class FaithHook {
         catch (ReflectiveOperationException e) { return id; }
     }
 
+    /**
+     * The tenet set of a religion (§J14.1 faith overlay), best effort:
+     * ArgutusFaith's public API carries no tenet accessor in the build
+     * Justice 1.0.0 hooked, so this tries the plausible accessor names
+     * reflectively and reads EMPTY when none answers — an unreadable
+     * tenet set never forbids the ordeal on a guess. Justice's own
+     * config (trial-by-combat.faith-tenets.<religion-id>) supplements
+     * whatever this returns.
+     */
+    public List<String> tenetsOf(String religionId) {
+        List<String> out = new ArrayList<>();
+        if (!resolve() || religionId == null || religionId.isBlank()) return out;
+        for (String name : new String[]{"tenetsOf", "religionTenets", "tenets"}) {
+            try {
+                Method m = plugin.getClass().getMethod(name, String.class);
+                Object r = m.invoke(plugin, religionId);
+                if (r instanceof Iterable<?> it) for (Object o : it) if (o != null) out.add(String.valueOf(o));
+                else if (r instanceof String[] arr) for (String s : arr) if (s != null) out.add(s);
+                else if (r instanceof String str && !str.isBlank()) for (String t : str.split(",")) out.add(t.trim());
+                if (!out.isEmpty()) return out;
+            } catch (ReflectiveOperationException | RuntimeException ignored) { /* try the next name */ }
+        }
+        return out;
+    }
+
     /** Faith's censure pressure on a faction's ruler (0 = the faith is at peace with the ruler). */
     public double censurePressure(UUID factionId) {
         if (!resolve() || factionId == null) return 0;

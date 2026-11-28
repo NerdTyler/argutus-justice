@@ -1,6 +1,8 @@
 package com.argutus.justice.store;
 
+import com.argutus.justice.model.BoutRec;
 import com.argutus.justice.model.CaseRec;
+import com.argutus.justice.model.ChampionRec;
 import com.argutus.justice.model.ContractRec;
 import com.argutus.justice.model.CustodyRec;
 import com.argutus.justice.model.FacilityRec;
@@ -42,6 +44,10 @@ public final class JusticeData {
     public final List<PetitionRec> petitions = new ArrayList<>();
     public final List<OathRec> oaths = new ArrayList<>();
     public final List<ContractRec> contracts = new ArrayList<>();
+    public final List<BoutRec> bouts = new ArrayList<>();
+    public final List<ChampionRec> champions = new ArrayList<>();
+    /** §J14.8: subjectKey -> millis of the accused's last LOST bout (the personal demand cooldown). */
+    public final Map<String, Long> combatLossAt = new LinkedHashMap<>();
 
     public final List<String> ledger = new ArrayList<>();
     public final List<String> deathsLedger = new ArrayList<>();
@@ -50,7 +56,7 @@ public final class JusticeData {
 
     public String lastDailyDate = "";
     public boolean catchUpDone;
-    public int offenseSeq, caseSeq, custodySeq, facilitySeq, petitionSeq, contractSeq;
+    public int offenseSeq, caseSeq, custodySeq, facilitySeq, petitionSeq, contractSeq, boutSeq, championSeq;
 
     // ---- lookups ----
 
@@ -94,6 +100,47 @@ public final class JusticeData {
         if (id == null) return null;
         for (ContractRec r : contracts) if (id.equals(r.id)) return r;
         return null;
+    }
+
+    public BoutRec boutById(String id) {
+        if (id == null) return null;
+        for (BoutRec r : bouts) if (id.equals(r.id)) return r;
+        return null;
+    }
+
+    /** The latest bout recorded for a case (a case carries at most one demand ever, §J14.3). */
+    public BoutRec boutForCase(String caseId) {
+        if (caseId == null) return null;
+        BoutRec found = null;
+        for (BoutRec r : bouts) if (caseId.equals(r.caseId)) found = r;
+        return found;
+    }
+
+    /** The case's live bout, if the demand is still in play (machine sentencing suspends on it, §J14.9). */
+    public BoutRec activeBoutForCase(String caseId) {
+        BoutRec r = boutForCase(caseId);
+        return r != null && r.isActive() ? r : null;
+    }
+
+    public ChampionRec championOf(UUID factionId, String subjectKey) {
+        if (factionId == null || subjectKey == null) return null;
+        for (ChampionRec r : champions)
+            if (factionId.equals(r.faction) && subjectKey.equals(r.subjectKey)) return r;
+        return null;
+    }
+
+    /** The faction's standing champion (§J14.4): the court's default sword. */
+    public ChampionRec standingChampion(UUID factionId) {
+        if (factionId == null) return null;
+        for (ChampionRec r : champions) if (factionId.equals(r.faction) && r.standing) return r;
+        return null;
+    }
+
+    public List<BoutRec> boutsOf(UUID factionId) {
+        List<BoutRec> out = new ArrayList<>();
+        if (factionId == null) return out;
+        for (BoutRec r : bouts) if (factionId.equals(r.faction)) out.add(r);
+        return out;
     }
 
     /** The subject's live hold, if any — HELD only (an ESCAPED record is history, not custody). */
@@ -164,6 +211,9 @@ public final class JusticeData {
         List<Map<String, Object>> l6 = new ArrayList<>(); petitions.forEach(r -> l6.add(r.toMap())); m.put("petitions", l6);
         List<Map<String, Object>> l7 = new ArrayList<>(); oaths.forEach(r -> l7.add(r.toMap())); m.put("oaths", l7);
         List<Map<String, Object>> l8 = new ArrayList<>(); contracts.forEach(r -> l8.add(r.toMap())); m.put("contracts", l8);
+        List<Map<String, Object>> l9 = new ArrayList<>(); bouts.forEach(r -> l9.add(r.toMap())); m.put("bouts", l9);
+        List<Map<String, Object>> l10 = new ArrayList<>(); champions.forEach(r -> l10.add(r.toMap())); m.put("champions", l10);
+        m.put("combatLossAt", new LinkedHashMap<>(combatLossAt));
         m.put("ledger", new ArrayList<>(ledger));
         m.put("deathsLedger", new ArrayList<>(deathsLedger));
         m.put("importedKeys", new ArrayList<>(importedKeys));
@@ -176,6 +226,8 @@ public final class JusticeData {
         m.put("facilitySeq", facilitySeq);
         m.put("petitionSeq", petitionSeq);
         m.put("contractSeq", contractSeq);
+        m.put("boutSeq", boutSeq);
+        m.put("championSeq", championSeq);
         return m;
     }
 
@@ -190,6 +242,10 @@ public final class JusticeData {
         for (Map<String, Object> r : mapList(m.get("petitions"))) { PetitionRec x = PetitionRec.fromMap(r); if (x != null) d.petitions.add(x); }
         for (Map<String, Object> r : mapList(m.get("oaths"))) { OathRec x = OathRec.fromMap(r); if (x != null) d.oaths.add(x); }
         for (Map<String, Object> r : mapList(m.get("contracts"))) { ContractRec x = ContractRec.fromMap(r); if (x != null) d.contracts.add(x); }
+        for (Map<String, Object> r : mapList(m.get("bouts"))) { BoutRec x = BoutRec.fromMap(r); if (x != null) d.bouts.add(x); }
+        for (Map<String, Object> r : mapList(m.get("champions"))) { ChampionRec x = ChampionRec.fromMap(r); if (x != null) d.champions.add(x); }
+        if (m.get("combatLossAt") instanceof Map<?, ?> map) for (var e : map.entrySet())
+            if (e.getValue() instanceof Number n) d.combatLossAt.put(String.valueOf(e.getKey()), n.longValue());
         strList(m.get("ledger"), d.ledger);
         strList(m.get("deathsLedger"), d.deathsLedger);
         strList(m.get("importedKeys"), d.importedKeys);
@@ -203,6 +259,8 @@ public final class JusticeData {
         d.facilitySeq = intOf(m.get("facilitySeq"));
         d.petitionSeq = intOf(m.get("petitionSeq"));
         d.contractSeq = intOf(m.get("contractSeq"));
+        d.boutSeq = intOf(m.get("boutSeq"));
+        d.championSeq = intOf(m.get("championSeq"));
         return d;
     }
 

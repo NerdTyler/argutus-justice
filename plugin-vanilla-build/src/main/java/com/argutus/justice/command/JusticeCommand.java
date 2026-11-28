@@ -137,10 +137,7 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                 if (args.length < 2) { info(p, "Usage: /justice trial <case id>"); return true; }
                 ok(p, manager.holdTrial(args[1], p));
             }
-            case "combat" -> {
-                if (args.length < 2) { info(p, "Usage: /justice combat <case id> — demand trial by combat (Warband, §J4)"); return true; }
-                ok(p, manager.demandCombat(args[1], p));
-            }
+            case "combat" -> combat(p, f, args);
             case "combatresult" -> {
                 if (args.length < 3) { info(p, "Usage: /justice combatresult <case id> <win|lose>"); return true; }
                 ok(p, manager.resolveCombat(args[1], args[2].equalsIgnoreCase("win"), p));
@@ -228,6 +225,15 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                         : new java.text.SimpleDateFormat("yyyy-MM-dd").format(new java.util.Date(a.enactedAtMillis)))
                         + " (applies to offenses after enactment — no retroactivity, §J2)"));
             }
+            String combatGate = manager.combatArticleGateReason(f.id());
+            info(p, " Trial by Combat article (§J14) — "
+                    + (combatGate != null && !combatGate.isEmpty() ? "LOCKED: " + combatGate
+                    : manager.combatArticleStateOf(f.id()) + " (matrix: " + com.argutus.justice.logic.CombatMath.matrixPosition(f.governmentId()) + ")"
+                    + (manager.faithForbidsCombat(f.id()) ? " · GREYED: the state faith forbids the ordeal (§J14.1)" : "")
+                    + " — /justice law combat <ENABLED|RESTRICTED|DISABLED>"));
+            if (f.governmentId() != null && f.governmentId().equalsIgnoreCase("republic"))
+                info(p, " Constitution forbids the ordeal entirely: " + (code.constitutionForbidsCombat ? "YES — the civil limb is closed (R42)"
+                        : "no — the civil limb stands between consenting parties") + " — /justice law combatforbid <on|off>.");
             if (f.governmentId() != null && f.governmentId().equalsIgnoreCase("anarchist"))
                 info(p, " Anarchist code: imprisonment articles do not exist — restitution only (§J2).");
             if (f.governmentId() != null && f.governmentId().equalsIgnoreCase("republic"))
@@ -260,7 +266,138 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                 if (args.length < 3) { info(p, "Usage: /justice law banprison <on|off> — the Republic's private-prison ban article (§J13)"); return; }
                 ok(p, manager.setPrivatePrisonBan(f.id(), args[2].equalsIgnoreCase("on") || args[2].equalsIgnoreCase("true"), p.getName()));
             }
-            default -> info(p, "Law: /justice law [list] · enable <offense> · disable <offense> · severity <offense> <band> · banprison <on|off>");
+            case "combat" -> {
+                if (!requireLeader(p, p, f)) return;
+                if (args.length < 3) { info(p, "Usage: /justice law combat <ENABLED|RESTRICTED|DISABLED> — the trial-by-combat article (§J14.1)"); return; }
+                ok(p, manager.setCombatArticle(f.id(), args[2].toUpperCase(Locale.ROOT), p.getName()));
+            }
+            case "combatforbid" -> {
+                if (!requireLeader(p, p, f)) return;
+                if (args.length < 3) { info(p, "Usage: /justice law combatforbid <on|off> — record that the constitution forbids the ordeal entirely (closes the civil limb, R42)"); return; }
+                ok(p, manager.setConstitutionForbidsCombat(f.id(), args[2].equalsIgnoreCase("on") || args[2].equalsIgnoreCase("true"), p.getName()));
+            }
+            default -> info(p, "Law: /justice law [list] · enable <offense> · disable <offense> · severity <offense> <band> · banprison <on|off> · combat <ENABLED|RESTRICTED|DISABLED> · combatforbid <on|off>");
+        }
+    }
+
+    // ------------------------------------------------------------ trial by combat (§J14)
+
+    /**
+     * §J14.11 text parity (full): every GUI combat surface has its
+     * typed twin here — demand (the informed wager), confirm,
+     * champion, consent, withdraw, status, the court's answer /
+     * refusal, the Collective assembly vote, the Oligarchy bond, the
+     * blessing, the referee's result, the standing-champion posting,
+     * and the R42 civil limb. The bare legacy form
+     * "/justice combat <case>" still demands, as it did in §J4.
+     */
+    private void combat(Player p, FactionsHook.FactionInfo f, String[] args) {
+        if (args.length < 2) {
+            info(p, "Combat: demand <case> · accuser <case> · confirm <case> · champion <case> <self|player|npc:id|merc:band:name>"
+                    + " · consent [case|bout] · withdraw <case> · status <case|bout> · answer <case> · refuse <case> <grounds>"
+                    + " · vote <case> <yes|no> · bond <case> · bless <case> · result <case> <win|lose|draw|accused-no-show|court-no-show>"
+                    + " · post [name|none] · civil <player> [dispute…] · civilresult <bout> <winner>");
+            return;
+        }
+        String op = args[1].toLowerCase(Locale.ROOT);
+        // Legacy §J4 form: "/justice combat C-12" demands on that case.
+        if (manager.caseById(args[1]) != null && manager.data().boutById(args[1]) == null) {
+            ok(p, manager.lodgeCombatDemand(args[1], p));
+            return;
+        }
+        switch (op) {
+            case "demand" -> {
+                if (args.length < 3) { info(p, "Usage: /justice combat demand <case id> — the informed wager prints before you confirm"); return; }
+                ok(p, manager.lodgeCombatDemand(args[2], p));
+            }
+            case "accuser" -> {
+                if (args.length < 3) { info(p, "Usage: /justice combat accuser <case id> — honor classes only (§J14.3)"); return; }
+                ok(p, manager.lodgeAccuserCombatDemand(args[2], p));
+            }
+            case "confirm" -> {
+                if (args.length < 3) { info(p, "Usage: /justice combat confirm <case id>"); return; }
+                ok(p, manager.confirmCombatDemand(args[2], p));
+            }
+            case "champion" -> {
+                if (args.length < 4) { info(p, "Usage: /justice combat champion <case id> <self|player|npc:id|merc:band:name>"); return; }
+                ok(p, manager.nominateCombatChampion(args[2], p, String.join(" ", Arrays.copyOfRange(args, 3, args.length))));
+            }
+            case "consent" -> {
+                if (args.length >= 3) { ok(p, manager.consentToCombat(args[2], p)); return; }
+                // No target named: find the live bout awaiting THIS player's consent.
+                String key = p.getUniqueId().toString();
+                String found = null;
+                for (var b : manager.data().bouts) {
+                    if (b.isTerminal()) continue;
+                    if ((key.equals(b.accusedChampionKey) && b.accusedChampConsentBoutId.isEmpty())
+                            || (key.equals(b.courtChampionKey) && !key.equals(b.accuserKey) && b.courtChampConsentBoutId.isEmpty())
+                            || (key.equals(b.accuserKey) && b.accuserConsentBoutId.isEmpty())
+                            || ("CIVIL".equals(b.kind) && key.equals(b.accusedKey) && b.accusedConsentBoutId.isEmpty())) { found = b.id; break; }
+                }
+                if (found == null) { info(p, "No live bout awaits your consent. Name one: /justice combat consent <case|bout>"); return; }
+                ok(p, manager.consentToCombat(found, p));
+            }
+            case "withdraw" -> {
+                if (args.length < 3) { info(p, "Usage: /justice combat withdraw <case id>"); return; }
+                ok(p, manager.withdrawCombat(args[2], p));
+            }
+            case "status" -> {
+                if (args.length < 3) { info(p, "Usage: /justice combat status <case id|bout id>"); return; }
+                for (String line : manager.combatStatusLines(args[2])) info(p, line);
+            }
+            case "answer" -> {
+                if (args.length < 3) { info(p, "Usage: /justice combat answer <case id> — accept the demand and schedule (authority)"); return; }
+                ok(p, manager.answerCombatDemand(args[2], p, true, ""));
+            }
+            case "refuse" -> {
+                if (args.length < 4) { info(p, "Usage: /justice combat refuse <case id> <grounds> — lawful grounds: INELIGIBLE_BAND SERIAL_DEMAND FORBIDDING_FAITH ASSEMBLY_VOTE CONSENT_LIMB_FAILED ARTICLE_BANNED CONSTITUTION (§J14.7; anything else is UNLAWFUL)"); return; }
+                ok(p, manager.answerCombatDemand(args[2], p, false, args[3].toUpperCase(Locale.ROOT)));
+            }
+            case "vote" -> {
+                if (args.length < 4) { info(p, "Usage: /justice combat vote <case id> <yes|no> — the Collective assembly vote (§J14.2)"); return; }
+                ok(p, manager.recordAssemblyVote(args[2], p, args[3].equalsIgnoreCase("yes") || args[3].equalsIgnoreCase("approve")));
+            }
+            case "bond" -> {
+                if (args.length < 3) { info(p, "Usage: /justice combat bond <case id> — post the Oligarchy combat bond (§J14.2)"); return; }
+                ok(p, manager.postCombatBond(args[2], p));
+            }
+            case "bless" -> {
+                if (args.length < 3) { info(p, "Usage: /justice combat bless <case id> — a Theocracy bout does not proceed unblessed (§J14.5)"); return; }
+                ok(p, manager.blessCombatBout(args[2], p));
+            }
+            case "result" -> {
+                if (args.length < 4) { info(p, "Usage: /justice combat result <case id> <win|lose|draw|accused-no-show|court-no-show>"); return; }
+                String result = switch (args[3].toLowerCase(Locale.ROOT)) {
+                    case "win" -> "ACCUSED_WIN";
+                    case "lose" -> "ACCUSED_LOSS";
+                    case "draw" -> "DRAW";
+                    case "accused-no-show" -> "ACCUSED_NO_SHOW";
+                    case "court-no-show" -> "COURT_NO_SHOW";
+                    default -> args[3].toUpperCase(Locale.ROOT);
+                };
+                ok(p, manager.resolveCombatBout(args[2], result, p));
+            }
+            case "post" -> {
+                if (!requireFaction(p, f)) return;
+                if (args.length < 3) {
+                    var sc = manager.data().standingChampion(f.id());
+                    info(p, f.name() + "'s standing champion: " + (sc == null ? "(vacant)"
+                            : sc.subjectName + " — renown " + sc.renown() + " (" + sc.wins + "W/" + sc.losses + "L, " + sc.withdrawals + " withdrawals)"));
+                    info(p, "Set it: /justice combat post <self|player|npc:id|none> (authority, §J14.4)");
+                    return;
+                }
+                ok(p, manager.setStandingChampion(p, String.join(" ", Arrays.copyOfRange(args, 2, args.length))));
+            }
+            case "civil" -> {
+                if (args.length < 3) { info(p, "Usage: /justice combat civil <player> [dispute…] — binding arbitration, both parties consent, parties fight personally (R42)"); return; }
+                String dispute = args.length > 3 ? String.join(" ", Arrays.copyOfRange(args, 3, args.length)) : "";
+                ok(p, manager.demandCivilCombat(p, args[2], dispute));
+            }
+            case "civilresult" -> {
+                if (args.length < 4) { info(p, "Usage: /justice combat civilresult <bout id> <winner name>"); return; }
+                ok(p, manager.resolveCivilCombat(args[2], args[3], p));
+            }
+            default -> info(p, "Unknown combat action '" + args[1] + "' — /justice combat lists them all.");
         }
     }
 
@@ -570,7 +707,7 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
         p.sendMessage("§e/justice law enable|disable <offense> §7· §e/justice law severity <offense> <band> §7· §e/justice law banprison <on|off>");
         p.sendMessage("§e/justice report <player|npc:name> <offense> [witnesses] §7· §e/justice offenses §7· §e/justice warrant <id> §7· §e/justice arrest <id> §7· §e/justice bounty");
         p.sendMessage("§e/justice docket §7· §e/justice plea <case> <guilty|not-guilty|no-contest> §7· §e/justice vote <case> <convict|acquit> §7· §e/justice trial <case>");
-        p.sendMessage("§e/justice combat <case> §7· §e/justice combatresult <case> <win|lose> §7· §e/justice sentence <case> <kind> [fine] [days] [minutes] §7· §e/justice review <case> <uphold|reduce|void>");
+        p.sendMessage("§e/justice combat demand|confirm|champion|consent|withdraw|status|answer|refuse|vote|bond|bless|result §7(§J14) · §e/justice combat civil <player> §7· §e/justice combat post §7· §e/justice sentence <case> <kind> [fine] [days] [minutes] §7· §e/justice review <case> <uphold|reduce|void>");
         p.sendMessage("§e/justice prison list §7· §e/justice facility designate|company <tier> §7· §e/justice facility close|audit <id> §7· §e/justice facility riot <id> <feed|concede|force>");
         p.sendMessage("§e/justice custody assign <custody> <facility> §7· §e/justice custody release|pardon|execute <id> §7· §e/justice amnesty");
         p.sendMessage("§e/justice case §7— your own record · §e/justice escape <tunnel|walkout> §7· §e/justice bribe <amount> §7· §e/justice commute §7· §e/justice ransom");
@@ -586,11 +723,25 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         if (args.length < 2) {
-            info(sender, "admin: status | daily | surface");
+            info(sender, "admin: status | daily | surface | combat");
             return true;
         }
         switch (args[1].toLowerCase(Locale.ROOT)) {
             case "status" -> ok(sender, manager.statusLine());
+            case "combat" -> {
+                // §J14.11 admin/RCON readout: pending demands + scheduled bouts.
+                // Read-only — no admin surface can order, judge or void a bout (§J14.9).
+                boolean any = false;
+                for (var b : manager.data().bouts) {
+                    if (b.isTerminal()) continue;
+                    any = true;
+                    info(sender, "Bout " + b.id + " [" + b.kind + "] " + b.state + " — " + b.accusedName + " vs court of "
+                            + manager.nameOf(b.faction) + (b.caseId.isEmpty() ? " (civil)" : ", case " + b.caseId)
+                            + (b.capitalBout ? ", CAPITAL (death bout)" : "")
+                            + ("SCHEDULED".equals(b.state) ? ", presiding " + (b.presidedBy.isEmpty() ? "referee/Director-scheduled" : b.presidedBy) : ""));
+                }
+                if (!any) info(sender, "No combat demands pending and no bouts scheduled (§J14).");
+            }
             case "daily" -> { manager.runDailyCycle(); ok(sender, "Daily cycle run — facilities staffed, fed, audited; terms and releases processed (§J13)."); }
             case "surface" -> {
                 if (sender instanceof Player p) {
@@ -603,7 +754,7 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                     info(sender, total + " machine-sentenced review line(s) surface across online authority players (§J7).");
                 }
             }
-            default -> info(sender, "admin: status | daily | surface");
+            default -> info(sender, "admin: status | daily | surface | combat");
         }
         return true;
     }
@@ -677,9 +828,11 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
         String sub = args[0].toLowerCase(Locale.ROOT);
         if (args.length == 2) {
             return switch (sub) {
-                case "law" -> filter(List.of("list", "enable", "disable", "severity", "banprison"), args[1]);
+                case "law" -> filter(List.of("list", "enable", "disable", "severity", "banprison", "combat", "combatforbid"), args[1]);
                 case "warrant", "arrest" -> offenseRecIds(p, args[1]);
-                case "plea", "vote", "trial", "combat", "combatresult", "sentence", "review" -> caseIds(p, args[1]);
+                case "combat" -> filter(List.of("demand", "accuser", "confirm", "champion", "consent", "withdraw", "status",
+                        "answer", "refuse", "vote", "bond", "bless", "result", "post", "civil", "civilresult"), args[1]);
+                case "plea", "vote", "trial", "combatresult", "sentence", "review" -> caseIds(p, args[1]);
                 case "prison" -> filter(List.of("list"), args[1]);
                 case "facility" -> filter(List.of("designate", "company", "close", "audit", "riot"), args[1]);
                 case "custody" -> filter(List.of("assign", "release", "pardon", "execute"), args[1]);
@@ -692,7 +845,7 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                     for (Player online : Bukkit.getOnlinePlayers()) names.add(online.getName());
                     yield filter(names, args[1]);
                 }
-                case "admin" -> filter(List.of("status", "daily", "surface"), args[1]);
+                case "admin" -> filter(List.of("status", "daily", "surface", "combat"), args[1]);
                 case "report" -> {
                     List<String> names = new ArrayList<>();
                     for (Player online : Bukkit.getOnlinePlayers()) names.add(online.getName());
@@ -703,10 +856,26 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
         }
         if (args.length == 3) {
             return switch (sub) {
+                case "combat" -> {
+                    String cop = args[1].toLowerCase(Locale.ROOT);
+                    if (cop.equals("civil") || cop.equals("post")) {
+                        List<String> names = new ArrayList<>();
+                        for (Player online : Bukkit.getOnlinePlayers()) names.add(online.getName());
+                        if (cop.equals("post")) { names.add("self"); names.add("none"); }
+                        yield filter(names, args[2]);
+                    }
+                    if (cop.equals("civilresult")) {
+                        List<String> ids = new ArrayList<>();
+                        for (var b : manager.data().bouts) if ("CIVIL".equals(b.kind)) ids.add(b.id);
+                        yield filter(ids, args[2]);
+                    }
+                    yield caseIds(p, args[2]);
+                }
                 case "law" -> {
                     if (args[1].equalsIgnoreCase("enable") || args[1].equalsIgnoreCase("disable")
                             || args[1].equalsIgnoreCase("severity")) yield offenseIds(args[2]);
-                    if (args[1].equalsIgnoreCase("banprison")) yield filter(List.of("on", "off"), args[2]);
+                    if (args[1].equalsIgnoreCase("banprison") || args[1].equalsIgnoreCase("combatforbid")) yield filter(List.of("on", "off"), args[2]);
+                    if (args[1].equalsIgnoreCase("combat")) yield filter(List.of("ENABLED", "RESTRICTED", "DISABLED"), args[2]);
                     yield List.of();
                 }
                 case "report" -> offenseIds(args[2]);
@@ -735,6 +904,24 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
             };
         }
         if (args.length == 4) {
+            if (sub.equals("combat")) {
+                return switch (args[1].toLowerCase(Locale.ROOT)) {
+                    case "champion", "post" -> {
+                        List<String> names = new ArrayList<>(List.of("self"));
+                        for (Player online : Bukkit.getOnlinePlayers()) names.add(online.getName());
+                        yield filter(names, args[3]);
+                    }
+                    case "result" -> filter(List.of("win", "lose", "draw", "accused-no-show", "court-no-show"), args[3]);
+                    case "vote" -> filter(List.of("yes", "no"), args[3]);
+                    case "refuse" -> filter(List.of("INELIGIBLE_BAND", "SERIAL_DEMAND", "FORBIDDING_FAITH", "ASSEMBLY_VOTE",
+                            "CONSENT_LIMB_FAILED", "ARTICLE_BANNED", "CONSTITUTION"), args[3]);
+                    case "civilresult" -> {
+                        var b = manager.data().boutById(args[2]);
+                        yield b == null ? List.of() : filter(List.of(b.accuserName, b.accusedName), args[3]);
+                    }
+                    default -> List.of();
+                };
+            }
             if (sub.equals("law") && args[1].equalsIgnoreCase("severity")) return filter(SEVERITIES, args[3]);
             if (sub.equals("facility") && args[1].equalsIgnoreCase("riot")) return filter(List.of("feed", "concede", "force"), args[3]);
             if (sub.equals("custody") && args[1].equalsIgnoreCase("assign")) return facilityIds(args[3]);

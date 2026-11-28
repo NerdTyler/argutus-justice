@@ -1,6 +1,8 @@
 package com.argutus.justice.store;
 
+import com.argutus.justice.model.BoutRec;
 import com.argutus.justice.model.CaseRec;
+import com.argutus.justice.model.ChampionRec;
 import com.argutus.justice.model.ContractRec;
 import com.argutus.justice.model.CustodyRec;
 import com.argutus.justice.model.FacilityRec;
@@ -29,6 +31,11 @@ class JusticeDataCodecTest {
 
         LawCodeRec code = new LawCodeRec(faction, true);
         code.privatePrisonBan = true;
+        code.combatArticleState = "RESTRICTED";
+        code.combatEnactedAtMillis = 333L;
+        code.constitutionForbidsCombat = true;
+        code.combatPrevArticleState = "ENABLED";
+        code.combatPrevSet = true;
         code.articles.put("theft", new LawCodeRec.Article(true, "MODERATE", 111L));
         code.articles.put("sedition", new LawCodeRec.Article(false, "SERIOUS", 222L));
         d.lawCodes.add(code);
@@ -47,8 +54,34 @@ class JusticeDataCodecTest {
         kase.wrongful = true; kase.prosecutorStain = "thin-evidence conviction";
         kase.probationUntilDay = 40; kase.probationKind = "JAIL";
         kase.probationTermDays = 3; kase.probationTermMinutes = 60;
+        kase.combatDemanded = true; kase.byCombat = true; kase.combatOutcome = "COMMUTED_TO_LIFE";
+        kase.combatLifeSentence = true; kase.combatRefusedUnlawfully = true;
+        kase.accuserKey = juror; kase.accuserName = "Accuser";
         kase.juryVotes.put(juror, true);
         d.cases.add(kase);
+
+        BoutRec bout = new BoutRec("B-1", "CA-1", faction, "CRIMINAL", 10_000L);
+        bout.state = "SCHEDULED"; bout.demandedBy = "ACCUSED"; bout.demandOrigin = "CITIZEN";
+        bout.offenseId = "sedition"; bout.severity = "CAPITAL";
+        bout.accusedKey = accused; bout.accusedName = "Steve";
+        bout.accusedChampionKey = "npc:7"; bout.accusedChampionName = "Ser Brant";
+        bout.accusedChampionKind = "CITIZEN";
+        bout.accusedConsentBoutId = "B-1"; bout.accusedConsentCapitalAware = true;
+        bout.accusedChampConsentBoutId = "B-1"; bout.accusedChampConsentCapitalAware = true;
+        bout.courtChampionKey = "merc:Iron Band:Kol"; bout.courtChampionName = "Kol";
+        bout.courtChampionKind = "MERCENARY"; bout.courtChampionBand = "Iron Band";
+        bout.courtChampConsentBoutId = "B-1";
+        bout.sealedKind = "EXECUTION"; bout.sealedDeath = true; bout.evidenceShown = 72.5;
+        bout.capitalBout = true; bout.bondPosted = 1500; bout.blessedBy = "Father Anselm";
+        bout.presidedBy = "NPC_JUDGE"; bout.judgeName = "citizen judge";
+        bout.answerByMillis = 20_000L; bout.scheduledForMillis = 30_000L;
+        d.bouts.add(bout);
+
+        ChampionRec champ = new ChampionRec("CH-1", faction, "npc:7", "Ser Brant", "CITIZEN");
+        champ.standing = true; champ.standingConsent = true;
+        champ.wins = 3; champ.losses = 1; champ.withdrawals = 1; champ.lastBoutAtMillis = 40_000L;
+        d.champions.add(champ);
+        d.combatLossAt.put(accused, 50_000L);
 
         CustodyRec custody = new CustodyRec("CU-1", accused, "Steve", true, faction, "CRIME", 10, 9000L);
         custody.originFaction = other.toString(); custody.caseId = "CA-1"; custody.facilityId = "FA-1";
@@ -85,6 +118,7 @@ class JusticeDataCodecTest {
         d.catchUpDone = true;
         d.offenseSeq = 1; d.caseSeq = 2; d.custodySeq = 3;
         d.facilitySeq = 4; d.petitionSeq = 5; d.contractSeq = 6;
+        d.boutSeq = 7; d.championSeq = 8;
 
         JusticeData back = JusticeData.fromMap(d.toMap());
 
@@ -94,6 +128,11 @@ class JusticeDataCodecTest {
         assertNotNull(lc);
         assertTrue(lc.lawPending);
         assertTrue(lc.privatePrisonBan);
+        assertEquals("RESTRICTED", lc.combatArticleState);
+        assertEquals(333L, lc.combatEnactedAtMillis);
+        assertTrue(lc.constitutionForbidsCombat);
+        assertEquals("ENABLED", lc.combatPrevArticleState);
+        assertTrue(lc.combatPrevSet);
         assertEquals(2, lc.articles.size());
         assertTrue(lc.articles.get("theft").enabled);
         assertEquals("MODERATE", lc.articles.get("theft").severity);
@@ -136,6 +175,44 @@ class JusticeDataCodecTest {
         assertEquals(60, ca.probationTermMinutes);
         assertEquals(Boolean.TRUE, ca.juryVotes.get(juror));
         assertEquals(1, back.casesOf(faction).size());
+        assertTrue(ca.combatDemanded);
+        assertTrue(ca.byCombat);
+        assertEquals("COMMUTED_TO_LIFE", ca.combatOutcome);
+        assertTrue(ca.combatLifeSentence);
+        assertTrue(ca.combatRefusedUnlawfully);
+        assertEquals(juror, ca.accuserKey);
+
+        // Bout (§J14): the wager, both champions, the consents, the seal
+        BoutRec bo = back.boutById("B-1");
+        assertNotNull(bo);
+        assertEquals("CA-1", bo.caseId);
+        assertEquals("SCHEDULED", bo.state);
+        assertTrue(bo.isActive());
+        assertEquals("CITIZEN", bo.demandOrigin);
+        assertEquals("sedition", bo.offenseId);
+        assertEquals("npc:7", bo.accusedChampionKey);
+        assertEquals("B-1", bo.accusedChampConsentBoutId);
+        assertTrue(bo.accusedChampConsentCapitalAware);
+        assertEquals("Iron Band", bo.courtChampionBand);
+        assertEquals("EXECUTION", bo.sealedKind);
+        assertTrue(bo.sealedDeath);
+        assertEquals(72.5, bo.evidenceShown, 0.001);
+        assertTrue(bo.capitalBout);
+        assertEquals(1500, bo.bondPosted, 0.001);
+        assertEquals("NPC_JUDGE", bo.presidedBy);
+        assertEquals("B-1", back.boutForCase("CA-1").id);
+        assertEquals("B-1", back.activeBoutForCase("CA-1").id);
+        assertEquals(1, back.boutsOf(faction).size());
+
+        // Champion (§J14.4): the standing posting + renown record
+        ChampionRec ch = back.championOf(faction, "npc:7");
+        assertNotNull(ch);
+        assertTrue(ch.standing);
+        assertTrue(ch.standingConsent);
+        assertEquals(3, ch.wins);
+        assertEquals(1, ch.withdrawals);
+        assertEquals("CH-1", back.standingChampion(faction).id);
+        assertEquals(50_000L, back.combatLossAt.get(accused));
 
         // Custody + lookups
         CustodyRec cu = back.custodyById("CU-1");
@@ -217,6 +294,8 @@ class JusticeDataCodecTest {
         assertEquals(4, back.facilitySeq);
         assertEquals(5, back.petitionSeq);
         assertEquals(6, back.contractSeq);
+        assertEquals(7, back.boutSeq);
+        assertEquals(8, back.championSeq);
     }
 
     @Test

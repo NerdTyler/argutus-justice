@@ -553,3 +553,439 @@ commands) IN ADDITION, not instead. Controller parity rides on the
 GUI side. Every release report carries an interface-parity line per
 plugin; an exception is named explicitly as parity debt with the
 release that closes it — silence is not a waiver.
+
+## J14. Trial by combat (Tyler, 2026-11-27 — second-shelf approvals: "Yes for all")
+
+The §J4 Warband line was the seed; this chapter generalizes it
+into a **law-code article** any faction enables, restricts or
+bans under its constitution: where the article permits, an
+accused may stake the case on a single refereed bout instead of
+the evidence verdict. **The verdict by combat REPLACES the
+evidence verdict** — it is not an appeal, a discount, or a
+second roll. The champion institution is the point of the
+system: a frail ruler, a rich oligarch or a pious elder with a
+great champion holds a real strategic asset, and a faction's
+standing champion is a person the whole server knows by name.
+
+### J14.1 The article
+
+- **One new §J2 article: `trial-by-combat`**, edited in the
+  `/f` Justice page law editor like every other article —
+  enabled / restricted / disabled, with constitutional greying
+  EXPLAINED where a government cannot choose freely (below).
+  It carries no severity band of its own; it keys off the
+  charged offense's band (§J14.3).
+- **Enactment is §J2 machinery, unchanged:** public record,
+  enactment delay, and **NO RETROACTIVITY** — a case docketed
+  before the article takes effect (or after it is repealed) is
+  tried under the code as it stood at docketing
+  (`JusticeMath.lawAppliesToOffense`, applied to the article
+  itself). Enabling combat mid-case gives the accused nothing;
+  banning it mid-case takes nothing away.
+- **Faith overlay:** a faction's state faith may FORBID the
+  ordeal (`faithForbidsCombat` — read from the faith's tenet
+  set at build: a sanctity-of-life / nonviolence doctrine
+  forbids; War/Warlike tenets bless; an Undeath-tenet faith
+  NEVER forbids — death is its sacrament). A forbidding state
+  faith greys the article out with the reason shown, exactly
+  like a constitutional lock. A non-state faith's stance binds
+  only its own adherents' consciences — and their champions'
+  consent (a citizen of a forbidding faith will not consent
+  to champion, §J14.4).
+
+### J14.2 The government matrix
+
+| Government | Position | Notes |
+|---|---|---|
+| **Theocracy** | EMBRACED | The god decides; this is the ecclesiastical court's own instrument (§J4). A priest MUST officiate (§J14.5). Faith offenses (heresy/apostasy) are the purest cases — god judging heresy is the doctrine working as intended. Default ON. |
+| **Warband** | EMBRACED | Constitutional, not an article: the §J4 Warband court IS this chapter. Always on; a Warband cannot ban it short of ceasing to be a Warband. A lost bout's sentence stands and §J6 thrall conversion applies as normal. |
+| **Fascist** | PERMITTED | Honor offenses + MODERATE/SERIOUS/CAPITAL classes. The tribunal answers demands as a matter of state honor — unlawful refusal costs double (§J14.7). Sedition: NO refusal exception (R43, Tyler 2026-11-27) — a sedition accused may demand the ordeal ONLY where the conviction carries a death sentence, and winning commutes to LIFE IMPRISONMENT, never acquittal (§J14.6). Default ON. |
+| **Junta** | PERMITTED | The courts-martial flavor (§J4): enlisted duty offenses are demandable, and the institution runs on officers and champions. Sedition demands must be answered like any other — a junta that fears its own soldiers' verdict has already lost. Default ON. |
+| **Monarchy** | PERMITTED | Royal justice (§J4): the crown fields the King's/Queen's Champion; the §J4/J8 pardon power is untouched (a pardon after a lost bout is the king overruling his own god — legal, and the grievance math notices). Default ON. |
+| **Feudal** | PERMITTED | The lord's court (§J4): the lord, his household champion, or the accused's own champion in the claim where the offense sits. Default ON. |
+| **Oligarchy** | RESTRICTED | Civil/commercial disputes + MODERATE criminal classes; SERIOUS/CAPITAL demands require the accused to post a combat bond (config). Money buys the finest champions in the world and the code knows it — modeled, not nerfed (house pattern). Default ON (restricted limb). |
+| **Republic** | BANNED (criminal) / CIVIL LIMB IN | **Jury trial is an eternity clause** (ConstitutionMath): a combat verdict replacing a jury's is constitutionally impossible — the article is greyed out with that reason, not merely defaulted off. CIVIL LIMB (R42, Tyler 2026-11-27): two parties to a civil dispute may settle it by combat as binding arbitration, under TWO gates, both required — (a) BOTH parties consent, and (b) the arbitration is not illegal under the Republic's constitution (a constitution that forbids the ordeal entirely closes the limb; the eternity clause protects jury trial in criminal cases and does not by itself bar consented civil arbitration). Parties fight PERSONALLY — no champions. Default: criminal banned, civil limb ON (both gates enforced). |
+| **Collective** | RESTRICTED | The people's court (§J4) votes to permit EACH demand (assembly approval is part of the hearing, not a formality — a refused vote is a lawful refusal, §J14.7). No honor offenses; no accuser demands. Default OFF, enable-able. |
+| **Technocracy** | BANNED (total) | Verdict by evidence and expertise is the regime's identity; an ordeal is a category error. **No duels at all (R47, Tyler 2026-11-27: "Technocracy doesnt get duels")** — criminal and civil, no limb, no exception, not enable-able. |
+| **Anarchist** | RESTRICTED | No court exists to order anything: combat lives inside the restorative circle (§J4) as CONSENTED arbitration — accused, accuser and victim all agree, the bout settles whether the agreed restitution executes. No faction champion (there is no faction sword-arm), no compulsion, no accuser demand against an unwilling accused. Default ON (consent limb only). |
+
+NPC factions take their government's row; a Director
+administers the calendar under §J14.9's limits and nothing
+more.
+
+### J14.3 Eligibility — the demand is the defendant's wager
+
+- **Who may demand:** the ACCUSED, in any eligible case — this
+  is the primary right, and its logic is a wager: the accused
+  trades a probabilistic evidence verdict for a single bout.
+  The ACCUSER may demand only in **honor classes** (config
+  subset of the code — assault and oath-breaking by default)
+  and only in Theocracy / Fascist / Junta / Warband codes: an
+  accuser who demands and loses kills the case AND takes a
+  false-accusation record (grievance input for the accused's
+  side; §J4's prosecutor-stain machinery reads it).
+- **Eligible bands:** MINOR — never (fines are not worth
+  blood; a demand on a minor case is refused as ineligible,
+  lawfully, no cost). MODERATE / SERIOUS — eligible wherever
+  the matrix permits. **CAPITAL — eligible in EMBRACED and
+  PERMITTED governments, and this is the classic form:** the
+  capital defendant stakes his life on the bout because the
+  evidence track may take it anyway. In RESTRICTED governments
+  capital demands follow the restriction (Oligarchy bond;
+  Collective assembly vote; Anarchist consent).
+- **Status offenses:** heresy/apostasy in a Theocracy are
+  eligible (above). Sedition per the Fascist/Junta rows.
+- **Timing:** the demand is lodged at docketing or at the
+  hearing, **before the evidence verdict is delivered** — once
+  a verdict exists, the case is §J8's (appeals/pardons), not
+  this chapter's. One demand per case, ever.
+- **The informed wager:** at demand time the presiding
+  authority has ALREADY recorded, sealed, the sentence the
+  evidence track would impose on conviction (the §J5 band
+  sentence for the charge). Before the accused confirms, the
+  "Your Case" GUI shows him: the charge, the evidence strength
+  (§J3's shown number), the sealed sentence he is wagering
+  against, and — in a capital case — that the bout is to the
+  death (§J14.10). A demand is confirmed with open eyes or not
+  at all.
+
+### J14.4 Champions
+
+- **The accused may fight personally or name a CHAMPION.**
+  Eligible champions: any player; any citizen of the accused's
+  faction; a citizen of the trying faction (for the court's
+  side, below); a §29 mercenary under a champion contract
+  where the article permits it (QJ9 — the band's
+  contract-loyal invariant binds: a band under contract to one
+  side fields no champion for the other).
+- **CONSENT IS ABSOLUTE AND RECORDED.** No one — player or
+  citizen — is ever fielded without a recorded consent to
+  THIS bout. A citizen consents or refuses by disposition and
+  faith (a citizen of a forbidding faith refuses, §J14.1; a
+  citizen may refuse a bout against kin — the NPCs §28 family
+  loyalty rule: kin never fight kin, and the referee's pairing
+  check enforces it). **Capital bouts require CAPITAL-AWARE
+  consent:** the consent prompt states the bout is to the
+  death, and a standing champion's blanket consent NEVER
+  covers a capital bout — fresh consent, per capital bout.
+- **The standing champion:** a faction may maintain a
+  **Champion posting** (NPCs desk interlock, alongside the §J3
+  Sheriff desk — a citizen assigned at the hall/barracks, or a
+  player holding the office). The standing champion is the
+  court's default sword and the accused-side default for
+  faction citizens who name none. Champion renown accrues on
+  the Tournaments §T8 record — the same fame ledger, because
+  it is the same institution wearing court dress.
+- **The court's side:** the presiding authority fields the
+  standing champion, or the accuser personally (honor
+  classes), or another consenting champion. If the court
+  cannot field anyone within the answer window (config,
+  default 24h), the demand is UNANSWERED: the case returns to
+  the evidence track — not an acquittal (the god was never
+  properly asked) and not a refusal (§J14.7 does not bite).
+- **Withdrawal:** a champion may withdraw any time before the
+  bout begins — the demand then fails back to the evidence
+  track, the champion takes a record note (visible to
+  officials; a pattern is reputation), and no other penalty
+  attaches. Withdrawal after the first blow is a yield/forfeit
+  under Tournaments §T5's clocks-and-forfeits rules.
+- **A champion's death** (possible only under §J14.10's
+  capital reading) is a citizen death like any other: the
+  estate waterfall and household consequences run (NPCs
+  §28.1), the death is ledgered as death-in-ordeal with the
+  case named, and the faction that fielded him pays honor
+  compensation to his household (config; the §J6 weregild
+  pattern). The champion's death is NEVER added to the
+  accused's sentence — if the accused's champion falls, the
+  accused loses the CASE (§J14.6); the sentence is the sealed
+  sentence, nothing more.
+
+### J14.5 The bout
+
+**The refereeing is Tournaments §T5, cited whole, never
+re-invented:** the mechanical referee (health, position,
+inventory, effects, disconnects, clocks — it judges only what
+it can observe), kit law (a dedicated COURT KIT template —
+host-kit mode, identical gear, `justice.combat-kit`), the
+yield rule (§J14.10), ring-out, bout clock, decision-on-expiry,
+forfeit rules, and REAL_THEN_SIM for citizen-vs-citizen bouts
+when the grounds are unloaded. **A bout involving a player —
+as accused, accuser or champion — is NEVER simmed.**
+
+- **Ground:** a court-designated arena plot (NPCs designated
+  buildings; a Tournaments §T2 tier-1 grounds suffices — most
+  faction halls' yards qualify once designated). During the
+  bout the ground is protected under the Tournaments §T10
+  truce pattern: no outside PvP, no interference; interference
+  is a Justice offense (contempt class, §J2 machinery) and a
+  referee flag is an EVIDENCE record per §T11.
+- **Officiant:** in a Theocracy a priest (priest-desk citizen
+  or priest player, Faith interlock) MUST bless the bout or it
+  does not proceed — an unblessed ordeal is just a fight.
+  Elsewhere, an officiant of the accused's faith may bless on
+  request. The blessing is recorded (gazette line, faith
+  record) and has **no mechanical combat effect** — the gods
+  do not take config values.
+
+### J14.6 Outcomes
+
+- **Accused's side wins → ACQUITTED**
+  (`JusticeMath.trialByCombatAcquits`, §J4). The verdict by
+  combat REPLACES the evidence verdict entirely: the evidence
+  record is sealed (retained, officials/Justice-readable,
+  never re-prosecutable for the same act — an acquittal by
+  combat is as final as any acquittal; evidence of a DIFFERENT
+  offense is a new case). Warrants lift, custody releases,
+  bounties void.
+- **EXCEPTION — state-security capital cases (R43, Tyler
+  2026-11-27).** Where the offense is against the state
+  itself (Fascist SEDITION is the specced case) AND the sealed
+  sentence is DEATH, the ordeal's terms change shape: the
+  demand exists ONLY in that capital posture (no sedition
+  demand lies for a lesser sentence), and a WIN does not
+  acquit — it COMMUTES the death sentence to **LIFE
+  IMPRISONMENT**. The god may spare the traitor's neck; he
+  does not hand him back his freedom. A LOSS executes the
+  sealed death sentence under §J14.10's capital rules, as any
+  capital loss. The commutation is final and unappealable in
+  both directions: the state cannot re-seek death for the same
+  act, and the prisoner holds a life sentence, not a pardon —
+  §J6/J8 clemency machinery reads it as a life sentence from
+  the day of the bout.
+- **Accused's side loses → the sealed sentence executes**
+  (§J14.3's pre-recorded §J5 sentence). **No doubling** — the
+  §J4 rule stands: losing the bout adds nothing to the
+  sentence, ever. Probation/parole/pardon machinery (§J6/J8)
+  applies to the executed sentence normally.
+- **Draw** (clock decision tie under §T5): the god gave no
+  answer — the case returns to the evidence track and the
+  hearing proceeds. The demand is spent.
+- **Forfeits:** accused-side no-show / disconnect beyond grace
+  = the demand is waived, evidence track proceeds. Court-side
+  failure to appear = ACQUITTAL (the court was asked and did
+  not come).
+- **Perjury of the gods (Theocracy):** a losing accused is
+  additionally recorded by the faith as **god-judged** — a
+  Faith standing record (the faith's own books mark the
+  verdict; co-religionist intercession petitions, §J6, weigh
+  it). It carries NO extra sentence: the sentence is the
+  sentence. In a Fascist/Junta code the equivalent record is
+  dishonor (officials-visible), equally sentence-free.
+- **Publicity:** verdicts by combat are major verdicts in the
+  §J9 gazette/bridge set, naming the case, the combatants, the
+  champions and the outcome. The Annals take the entry (Core
+  interlock) — ordeals are history.
+
+### J14.7 Refusal — and what refusal costs
+
+Where the article permits a demand, the demand is a RIGHT,
+and the court may refuse only on stated lawful grounds:
+ineligible band/class (§J14.3), the serial-demand gate
+(§J14.8), a forbidding state faith (§J14.1), a Collective
+assembly's vote, or the Anarchist consent limb failing.
+(There is NO sedition refusal: R43 removed it — a Fascist
+tribunal answers a capital sedition demand like any other,
+on §J14.6's commutation terms.) **A refusal on any
+other ground is an UNLAWFUL REFUSAL:**
+
+- a **Crown ledger event** against the refusing faction
+  (legitimacy input — Crown §C4's rule: legitimacy moves only
+  through the event ledger, and this enters as one; doubled
+  for Fascist codes, whose honor is the stated reason);
+- a **grievance** for the accused's side (§J3's machinery);
+- and the case proceeds on the evidence track **under the
+  machine-trial evidence bar** (§J7's
+  `machineConvictionThreshold`): refuse the god, and the court
+  is held to the standard we hold machines to. Poetic, and
+  deliberate.
+
+A faction whose law BANS the article refuses by law — the
+constitution speaking is never an unlawful refusal, and no
+cost attaches. The accused withdrawing his own demand costs
+nothing and spends it (§J14.3's one-demand rule).
+
+### J14.8 Frequency — no serial demands
+
+- One demand per case (§J14.3).
+- **Personal cooldown:** after LOSING a bout, the accused may
+  not lodge a new demand in a new case for
+  `justice.trial-by-combat.demand-cooldown-days` (design
+  default 7). Winning carries no cooldown — the god's favor
+  is not rationed.
+- A demand does not stay, pause or soften any OTHER case or
+  any sentence already running; docketing fresh charges to
+  manufacture fresh demands runs into the cooldown and the
+  docket's own record (officials see the pattern — §J9 records
+  office).
+
+### J14.9 The Director NEVER list (extending §J7)
+
+Stated as invariants, in §J7's register. A Director (any
+mandate, any faction) may **NEVER**:
+
+1. **ORDER** a trial by combat — no case is ever converted to
+   combat by a machine decision;
+2. **JUDGE** one — no presiding, no verdict, no blessing, no
+   sentence flowing from a bout it ran;
+3. **SENTENCE a case in which a lawful combat demand is
+   pending** — under the §J7 fallback jurisdiction, a player
+   accused's timely lawful demand SUSPENDS machine sentencing:
+   the docket state stays AWAITING HUMAN AUTHORITY with the
+   demand noted, and the machine trial proceeds only if the
+   demand is withdrawn or the accused himself fails to appear
+   (the §J14.6 accused-side forfeit). The fallback's
+   alternatives-absurdity argument does not apply — a pending
+   ordeal is a live human process, not an abandoned docket;
+4. **CONSENT for a champion**, field a champion on anyone's
+   behalf, or accept/refuse a demand on the court's behalf.
+
+Citizen cases in NPC factions: a citizen accused's disposition
+may ORIGINATE a demand (the demand is the citizen's, by trait
+— NPCs disposition interlock), and where the article permits
+it the Director may **schedule** the bout — scheduling is
+administration, like §J13's prison operation; the bout judges
+itself through the mechanical referee. Originating is never
+the Director's; judging is never the Director's (R45).
+
+**NPC judges — the bench before the machine (R45, Tyler
+2026-11-27).** Judging is never the DIRECTOR's — but a court
+need not wait for a human player to sit. Where NO human
+sentencing authority is present, an **NPC citizen judicial
+officer** of the faction (a citizen holding the court's
+judicial office under §J4's court composition) may JUDGE and
+PRESIDE over a trial by combat: open the hearing, rule on the
+demand's eligibility, preside over the bout, and pronounce the
+outcome the referee returns. The precedence is stated once and
+governs the whole chapter: **human authority → NPC judge →
+Director fallback.** A citizen judge is a PERSON of the
+faction — his verdict is a court's verdict, not a machine
+sentence, and it carries no MACHINE-SENTENCED flag. Only when
+neither a human authority nor an NPC judicial officer is
+available does a case fall to §J7's Director fallback
+jurisdiction (cited, not duplicated — its caps, its
+never-capital rule, and invariant 3 above all stand exactly
+as §J7 wrote them). The Director's own role in an NPC-judged
+trial remains what it was: scheduling and administration,
+nothing more.
+
+### J14.10 The yield rule — the open question, designed both ways
+
+Tournaments §T5's invariant is absolute FOR SPORT: citizen
+bouts end at the yield threshold
+(`tournaments.yield-health-fraction`), because citizen death
+is permanent and no game may burn people as entertainment. A
+trial is not a game. The two readings:
+
+- **READING A — yield-always.** §T5 imports wholesale: every
+  ordeal bout, every class, ends at the yield threshold. The
+  god decides by the yield as by the grave. No citizen ever
+  dies in an ordeal; the institution is bloodless and
+  therefore — the argument runs — cheaper: a capital
+  defendant's wager costs him nothing he wasn't already
+  risking, and champions become a renewable resource, which
+  hollows out §J14.4's institution over time.
+- **READING B — yield-except-capital (DEFAULT).** In
+  MODERATE/SERIOUS classes the yield rule holds exactly as
+  §T5. In **CAPITAL classes only**, the bout is fought **to
+  the death** — the §T5 DEATHMATCH exception's shape, but
+  inverted: there, citizens are barred because it is sport;
+  here, citizens may die because it is a capital trial and
+  death was already the case's stakes. Player combatants in a
+  capital bout fight under the same death flag (symmetric —
+  and cheap for players under the servers' keep-inventory
+  rule, which is precisely why the citizen side of the rule
+  is the one that matters). Capital-aware consent (§J14.4) is
+  what makes Reading B lawful rather than a trap.
+
+**Default: Reading B** (`justice.trial-by-combat.
+capital-death-bouts: true`), flagged as QJ7 — Tyler's call
+whether citizen champions may truly die for a capital case,
+or whether the ordeal stays bloodless at every class.
+
+### J14.11 Interfaces (INTERFACE LAW)
+
+- **GUI:** the §J9 court docket / "Your Case" panel carries
+  the demand action (**Demand Trial by Combat** — greyed with
+  the reason where ineligible, per the §J2 greying pattern),
+  the informed-wager confirmation (§J14.3: charge, evidence
+  strength, sealed sentence, death-bout warning), champion
+  nomination + consent prompts, the bout schedule/result view,
+  and the verdict record marked **BY COMBAT** with combatants
+  and champions named. The `/f` Justice page shows pending
+  demands and the faction's standing champion.
+- **Text parity (full):** `/justice combat demand <case>`,
+  `/justice combat champion <case> <name>`,
+  `/justice combat consent`, `/justice combat withdraw`,
+  `/justice combat status <case>` — house hub pattern, tab
+  completion throughout.
+- **Admin/RCON:** the console status line gains pending
+  demands and scheduled bouts; no admin surface can order,
+  judge or void a bout (§J14.9 applies to tooling too — a
+  voided ordeal is a data fix by the server owner, recorded
+  as such in the ledger, never a quiet command).
+
+### J14.12 Math inventory (spec'd additions)
+
+Pure functions in `JusticeMath` style, tests owed at build:
+`trialByCombatAllowed(government, articleState, offenseBand,
+faithForbids)` — the §J14.2/J14.3 constitutional gate ·
+`demandTimely(caseStage)` · `demandCooldownOk(lastLostBoutAt,
+now)` · `refusalLawful(grounds)` · `unansweredDemand(answerBy,
+now)` — extends the shipped `trialByCombatAcquits` (§J11)
+rather than replacing it.
+
+### Open questions (continuing §J12) — RULING PASS 2 (Tyler, 2026-11-27)
+
+- QJ5: Republic civil limb — combat as binding arbitration
+  between consenting parties: in or out? (Default: in,
+  article-gated, parties fight PERSONALLY — no champions; it
+  is their dispute.)
+  **RESOLVED (R42, Tyler 2026-11-27): IN, with two gates.**
+  Civil combat arbitration is lawful in a Republic only if
+  (a) BOTH parties consent, and (b) it is not illegal under
+  their constitution. Criminal remains banned by the eternity
+  clause. §J14.2's Republic row carries both gates.
+- QJ6: Fascist sedition demands — the tribunal's state-
+  security refusal: kept, or must the state answer like the
+  Junta? (Default: refusal kept, cost waived.)
+  **RESOLVED (R43, Tyler 2026-11-27): the draft is REPLACED.**
+  There is no sedition refusal exception. A sedition accused
+  may demand the ordeal ONLY where the conviction carries a
+  death sentence, and winning COMMUTES to life imprisonment —
+  never acquittal, never freedom; losing executes the death
+  sentence. Written into §J14.2's Fascist row, §J14.6's
+  state-security exception, and §J14.7 (the refusal ground is
+  struck).
+- **QJ7: THE YIELD RULE (§J14.10) — may citizen champions die
+  in capital trials (Reading B, the shipped default), or is
+  the ordeal yield-always at every class (Reading A)?**
+  **RESOLVED (R44, Tyler 2026-11-27): Reading B stands.**
+  Citizens CAN die in capital trials; a death bout requires
+  FRESH capital-aware consent — a champion's standing consent
+  never covers a death bout. No design change.
+- QJ8: The Director line (§J14.9) — scheduling a citizen-
+  originated bout as administration vs. any machine proximity
+  to an ordeal being too much. (Default: scheduling allowed,
+  originating/judging never.)
+  **RESOLVED (R45, Tyler 2026-11-27): scheduling YES — and
+  more.** A Director may schedule citizen-demanded bouts
+  (administration only, as drafted). Additionally, NPC citizen
+  judicial officers may JUDGE and preside when no human
+  authority is present: the precedence is human authority →
+  NPC judge → Director fallback, written into §J14.9. The
+  Director's MACHINE-SENTENCED path remains the last resort,
+  for cases with neither a human nor an NPC judge available.
+- QJ9: Mercenary champions — a §29 band member hired as a
+  champion under contract: allowed wherever the article
+  permits? (Default: yes, contract law binds, one side only.)
+  **RESOLVED (R46, Tyler 2026-11-27): yes — one side only.**
+  A band's blade may champion a party; the same band may never
+  stand on both sides of one bout. No design change.
+- QJ10: Technocracy civil limb — empirical-contest framing
+  for civil disputes, or a clean total ban? (Default: total
+  ban; the civil limb is specced but defaulted off.)
+  **RESOLVED (R47, Tyler 2026-11-27): total ban, full stop.**
+  Tyler: "Technocracy doesnt get duels." No duels at all —
+  civil or criminal, no limb, no exception; §J14.2's row is
+  written so. (His earlier ambiguous phrasing is superseded by
+  this ruling and is not preserved as an open reading.)

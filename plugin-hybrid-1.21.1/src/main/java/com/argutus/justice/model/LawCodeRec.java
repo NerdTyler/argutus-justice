@@ -19,11 +19,29 @@ import java.util.UUID;
  * privatePrisonBan is the Republic's §J13 ban article on private
  * imprisonment (JusticeMath.privatePrisonAllowed reads it; Collective
  * bans private prisons outright, article or not).
+ *
+ * The §J14 trial-by-combat article is NOT an offense article: it
+ * carries no severity band of its own and lives in its own fields.
+ * combatArticleState is "" (unset — the government's §J14.2 default
+ * reads) or ENABLED / RESTRICTED / DISABLED, with
+ * combatEnactedAtMillis carrying the §J2 enactment stamp (no
+ * retroactivity: the article as it stood at docketing governs the
+ * case). constitutionForbidsCombat is the R42 gate (b) record: a
+ * constitution that forbids the ordeal entirely closes even the
+ * Republic's consented civil limb.
  */
 public final class LawCodeRec {
     public UUID faction;
     public boolean lawPending;
     public boolean privatePrisonBan;
+    public String combatArticleState = ""; // "" | ENABLED | RESTRICTED | DISABLED (§J14.1)
+    public long combatEnactedAtMillis;
+    public boolean constitutionForbidsCombat;
+    // The article state the current one replaced (meaningful only when
+    // combatPrevSet): a case docketed before combatEnactedAtMillis is
+    // tried under the code as it stood at docketing (§J14.1 no-retroactivity).
+    public String combatPrevArticleState = "";
+    public boolean combatPrevSet;
     public final LinkedHashMap<String, Article> articles = new LinkedHashMap<>();
 
     /** One article of the code: an offense id's on/off state, severity band and enactment time. */
@@ -70,6 +88,11 @@ public final class LawCodeRec {
         m.put("faction", String.valueOf(faction));
         m.put("lawPending", lawPending);
         m.put("privatePrisonBan", privatePrisonBan);
+        m.put("combatArticleState", combatArticleState);
+        m.put("combatEnactedAtMillis", combatEnactedAtMillis);
+        m.put("constitutionForbidsCombat", constitutionForbidsCombat);
+        m.put("combatPrevArticleState", combatPrevArticleState);
+        m.put("combatPrevSet", combatPrevSet);
         Map<String, Object> arts = new LinkedHashMap<>();
         for (Map.Entry<String, Article> e : articles.entrySet()) arts.put(e.getKey(), e.getValue().toMap());
         m.put("articles", arts);
@@ -83,6 +106,11 @@ public final class LawCodeRec {
         try { r.faction = UUID.fromString(String.valueOf(m.get("faction"))); } catch (Exception e) { return null; }
         r.lawPending = Boolean.TRUE.equals(m.get("lawPending"));
         r.privatePrisonBan = Boolean.TRUE.equals(m.get("privatePrisonBan"));
+        r.combatArticleState = str(m.get("combatArticleState"), "");
+        r.combatEnactedAtMillis = lng(m.get("combatEnactedAtMillis"), 0);
+        r.constitutionForbidsCombat = Boolean.TRUE.equals(m.get("constitutionForbidsCombat"));
+        r.combatPrevArticleState = str(m.get("combatPrevArticleState"), "");
+        r.combatPrevSet = Boolean.TRUE.equals(m.get("combatPrevSet"));
         if (m.get("articles") instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> e : map.entrySet()) {
                 if (e.getValue() instanceof Map<?, ?> inner) {
