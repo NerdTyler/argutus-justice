@@ -1,0 +1,19 @@
+name: ArgutusJustice
+version: 1.0.0-hybrid1
+main: com.argutus.justice.ArgutusJustice
+api-version: '1.21'
+author: Gord (for Argutus Gaming)
+description: ArgutusJustice - the criminal-justice addon for the Argutus stack. Per-faction law codes locked to each constitution, evidence and warrants, per-government courts, sentences, the full prison system (jail / prison / stockade, escape projects, commutation, guard bribery, negotiation and parole oaths), company-run private prisons, and the Director fallback jurisdiction (MACHINE-SENTENCED, mid-band caps, never capital, auto-review). Optional addon - the stack runs without it; ArgutusNPCs keeps its minimal POW holding as the fallback.
+softdepend: [ArgutusFactions, ArgutusCore, ArgutusNpcs, ArgutusFaith, ArgutusCompanies, Vault]
+commands:
+  justice:
+    description: ArgutusJustice hub - law code, warrants and bounties, court docket, prisons, your case, records
+    usage: /justice [help|law|offenses|warrant|arrest|bounty|docket|plea|vote|trial|sentence|review|prison|facility|case|escape|bribe|petition|oath|contract|records|ledger]
+    permission: argutusjustice.use
+permissions:
+  argutusjustice.use:
+    description: Use /justice
+    default: true
+  argutusjustice.admin:
+    description: Admin commands (/justice admin ...)
+    default: op

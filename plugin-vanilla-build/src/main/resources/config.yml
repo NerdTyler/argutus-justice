@@ -1,0 +1,95 @@
+# ArgutusJustice 1.0.0 - law codes, evidence, courts, sentences and prisons
+# for the Argutus stack. Every number from SPEC.md (§J1-J13) lives here.
+# NO-MAINTENANCE LAW: prisons detect, build-demand, staff, feed, release and
+# audit themselves on the daily cycle; courts sit themselves under the §J7
+# fallback jurisdiction. Players judge, plead, petition and decide - they
+# never run the machine.
+timezone: "America/Detroit"
+daily-reset-time: "04:00"        # law/court/prison daily cycle processed here, Detroit time
+
+laws:
+  # §J2: law changes are public record with an enactment delay, and NO law
+  # ever applies retroactively (JusticeMath.lawAppliesToOffense).
+  enactment-delay-hours: 24      # standard governments
+  enactment-delay-hours-fast: 12 # fascist / junta - shorter, still delayed
+  # §J2 default law codes, seeded per faction at first run (the §J2 table).
+  # Format per entry: offense-id:SEVERITY. Government ADD lists layer on top
+  # of base; constitutional gates still apply (a republic never receives the
+  # status offenses; an anarchist code carries no imprisonment articles).
+  defaults:
+    base:
+      - "theft:MODERATE"
+      - "assault:MODERATE"
+      - "murder-of-civilian:CAPITAL"
+      - "trespass:MINOR"
+      - "smuggling:MODERATE"
+      - "toll-evasion:MINOR"
+      - "tax-evasion:MODERATE"
+      - "vandalism:MINOR"
+      - "desertion:SERIOUS"
+      - "oath-breaking:MODERATE"
+      - "bribery:MODERATE"
+      - "resisting-arrest:MODERATE"
+    theocracy: ["heresy:SERIOUS", "apostasy:SERIOUS"]
+    fascist: ["sedition:SERIOUS"]
+    junta: ["sedition:SERIOUS"]
+
+evidence:
+  warrant-threshold: 50          # §J3: at/above, a warrant issues; below, guards watch only
+  trace-half-life-hours: 48      # physical traces decay on this half-life
+  cold-case-patrols: 1           # patrol presence credited to each open case per day
+
+courts:
+  plea-discount: 0.25            # §J4: guilty plea sentence discount
+  jury-size: 7                   # republic jury panel (citizen + player jurors together)
+
+fallback:
+  # §J7 FALLBACK JURISDICTION: the Director may sentence a PLAYER only when
+  # no human sentencing authority exists (branch a) or the case sat untouched
+  # past this window (branch b). The window has a HARD FLOOR of 12h enforced
+  # in JusticeMath.effectiveFallbackWindowHours - it cannot be configured away.
+  window-hours: 24
+  machine-evidence-margin: 10    # machine trials convict only ABOVE the normal bar + this
+  capital-hold-days: 30          # capital-eligible machine cases hold at the top non-capital
+                                 # sentence this long awaiting a human, then commute by rule
+
+sentences:
+  # §J6: player terms are REAL-TIME and offline time counts (never a logout ban).
+  player-term-minor-minutes: 30
+  player-term-major-minutes: 120
+  wrongful-compensation-per-day: 50   # §J12 QJ4 default: term-served-scaled
+  review-reduction-factor: 0.5        # a reviewer's REDUCE halves the remaining sentence
+
+bounties:
+  # §J3: posted when a warrant issues, by the offense article's severity band.
+  minor: 50
+  moderate: 150
+  serious: 400
+  capital: 1000
+
+prisons:
+  confinement-radius: 12         # §J6: player prisoners are boundary-confined to this radius
+  prisoners-per-guard-jail: 4    # §J13: staffing ratios the Director auto-fills toward
+  prisoners-per-guard-stockade: 6
+  prisoners-per-guard-prison: 8
+  guard-wage: 20                 # daily guard wage reference - bribery math reads it (§J6)
+  guard-wage-satisfaction: 0.5   # 0..1 how well-paid the holder's guards feel (bribery resistance)
+  food-buffer-days: 2            # §J13: buy contracts fire BEFORE the chest falls below this
+  food-price-per-prisoner-day: 6 # market purchase price when the food chest runs short
+  overholding-compensation-per-day: 25  # §J13: holding past term fines the OPERATOR to the prisoner
+  commutation-base-per-day: 40   # §J6: buy out the remaining term, escalating per day
+  commutation-escalation: 0.10
+  ransom-base: 150               # §J6: prisoner value model base (rank/skills/citizenship scale it)
+  audit-cost: 100                # leader audit: resets corruption, guard morale dip (§J6)
+  audit-interval-days: 7         # §J13: the Director audits its own facilities on this schedule
+  escape-enhancement-days: 2     # discovered escape attempt: citizen term enhancement
+  escape-enhancement-minutes: 30 # ... and the player-term equivalent
+  solitary-days: 3               # discovered attempt: no labor, no visits
+  riot-force-death-chance: 0.25  # §J6: suppressing a riot by force can kill (ledgered, atrocity rules)
+
+private:
+  # §J13: companies HOLD prisoners under contract - they never sentence
+  # (JusticeMath.companyMaySentence is a tested hard false).
+  per-diem-default: 20           # per prisoner per day, billed to the client faction
+  inspection-interval-days: 7    # client inspections (fascist commissar contracts: half this)
+  labor-revenue-share: 0.25      # prisoner-labor output share owed to the sentencing faction

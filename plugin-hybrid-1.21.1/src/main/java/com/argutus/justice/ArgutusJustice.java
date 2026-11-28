@@ -1,0 +1,127 @@
+package com.argutus.justice;
+
+import com.argutus.justice.command.JusticeCommand;
+import com.argutus.justice.gui.JusticeHub;
+import com.argutus.justice.hook.CompaniesHook;
+import com.argutus.justice.hook.CoreHook;
+import com.argutus.justice.hook.FactionsHook;
+import com.argutus.justice.hook.FaithHook;
+import com.argutus.justice.hook.NpcsHook;
+import com.argutus.justice.hook.VaultHook;
+import com.argutus.justice.logic.JusticeMath;
+import com.argutus.justice.model.CustodyRec;
+import com.argutus.justice.model.OffenseRec;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.util.UUID;
+
+/**
+ * ArgutusJustice 1.0.0 — the criminal-justice addon for the Argutus stack
+ * (SPEC.md §J1–§J13). Separate jar, softdepends on ArgutusFactions /
+ * ArgutusCore / ArgutusNpcs / ArgutusFaith / ArgutusCompanies / Vault and
+ * degrades per the §J1 matrix: no Factions -> faction systems stay off with
+ * a console note (law needs a lawgiver); no NPCs -> no citizens to
+ * prosecute, player courts/prisons still work; no Faith -> heresy/apostasy
+ * articles cannot be enabled; no Core -> skill-based ransom inputs read 0.
+ *
+ * First enable against an existing world is a CATCH-UP, not a green field:
+ * every existing faction receives its government default law code flagged
+ * law-pending, and NPCs' POW/criminal holds import as Justice custody
+ * records (original capture day preserved). Justice SUPERSEDES NPCs'
+ * minimal stockade holding when present; NPCs remains the fallback when
+ * Justice is absent.
+ *
+ * PUBLIC API (consumed reflectively by sibling plugins — signatures
+ * deliberately stay String/UUID/boolean):
+ *   recordOffense, hasWarrant, custodyStatusOf, isImprisoned,
+ *   docketExternalCase, companyMaySentence.
+ * Phase 9's purges, coups and courts-martial sentence INTO this module
+ * through docketExternalCase + the normal court flow (§J10).
+ */
+public final class ArgutusJustice extends JavaPlugin {
+    private JusticeManager manager;
+
+    @Override
+    public void onEnable() {
+        saveDefaultConfig();
+        FactionsHook factions = new FactionsHook(getLogger());
+        NpcsHook npcs = new NpcsHook(getLogger());
+        FaithHook faith = new FaithHook(getLogger());
+        CoreHook core = new CoreHook(getLogger());
+        VaultHook vault = new VaultHook(getLogger());
+        CompaniesHook companies = new CompaniesHook(getLogger());
+        boolean fOk = factions.available();
+        manager = new JusticeManager(this, factions, npcs, faith, core, vault, companies);
+        manager.enable();
+        JusticeHub hub = new JusticeHub(manager);
+        getServer().getPluginManager().registerEvents(hub, this);
+        JusticeCommand cmd = new JusticeCommand(hub, manager);
+        if (getCommand("justice") != null) {
+            getCommand("justice").setExecutor(cmd);
+            getCommand("justice").setTabCompleter(cmd);
+        }
+        getLogger().info("ArgutusJustice enabled - factionsHook=" + fOk
+                + ", lawCodes=" + manager.data().lawCodes.size()
+                + ", offenses=" + manager.data().offenses.size()
+                + ", cases=" + manager.data().cases.size()
+                + ", custody=" + manager.data().custody.size()
+                + ", facilities=" + manager.data().facilities.size());
+        if (!fOk) getLogger().warning("ArgutusJustice running WITHOUT ArgutusFactions: law needs a lawgiver - faction law/court/prison systems are disabled.");
+    }
+
+    @Override
+    public void onDisable() { if (manager != null) manager.disable(); }
+
+    /** House-pattern accessor for reflective consumers. */
+    public JusticeManager manager() { return manager; }
+
+    // ---------------------------------------------------------- public API
+
+    /**
+     * Record an offense under a faction's law code (§J3). Returns the
+     * offense record id, or "" when the article is disabled/absent in that
+     * faction's code. Used by sibling systems (NPCs atrocity mirror,
+     * mercenary bribery/desertion records, Phase 9 duty offenses).
+     */
+    public String recordOffense(String factionUuid, String offenderKey, String offenderName, String offenseId) {
+        if (manager == null || factionUuid == null) return "";
+        UUID faction;
+        try { faction = UUID.fromString(factionUuid); } catch (IllegalArgumentException e) { return ""; }
+        OffenseRec rec = manager.recordOffense(faction, offenderKey, offenderName, offenseId, 1, 0.5, 0, "API");
+        return rec == null ? "" : rec.id;
+    }
+
+    /** True when the subject carries an active warrant anywhere. */
+    public boolean hasWarrant(String offenderKey) {
+        if (manager == null || offenderKey == null) return false;
+        for (OffenseRec o : manager.data().offenses)
+            if (o.offenderKey.equals(offenderKey) && "WARRANT".equals(o.status)) return true;
+        return false;
+    }
+
+    /** The subject's active custody status (HELD/ESCAPED/...), or "" when not held. */
+    public String custodyStatusOf(String subjectKey) {
+        if (manager == null || subjectKey == null) return "";
+        CustodyRec c = manager.data().activeCustodyOf(subjectKey);
+        return c == null ? "" : c.status;
+    }
+
+    public boolean isImprisoned(String subjectKey) { return "HELD".equals(custodyStatusOf(subjectKey)); }
+
+    /**
+     * §J10: docket a case from an external authority (courts-martial,
+     * purge/coup outcomes) — the case then flows through the normal court,
+     * sentencing and §J7 fallback rules like any other.
+     */
+    public String docketExternalCase(String factionUuid, String accusedKey, String accusedName,
+                                     String offenseId, String severity) {
+        if (manager == null || factionUuid == null) return "";
+        UUID faction;
+        try { faction = UUID.fromString(factionUuid); } catch (IllegalArgumentException e) { return ""; }
+        var c = manager.docketExternalCase(faction, accusedKey, accusedName, offenseId, severity);
+        return c == null ? "" : c.id;
+    }
+
+    /** HARD LINE (§J13): a company holds bodies, it never judges. Always false, by tested invariant. */
+    public boolean companyMaySentence() { return JusticeMath.companyMaySentence(); }
+}
