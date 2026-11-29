@@ -989,3 +989,17 @@ rather than replacing it.
   civil or criminal, no limb, no exception; §J14.2's row is
   written so. (His earlier ambiguous phrasing is superseded by
   this ruling and is not preserved as an open reading.)
+
+## Changelog
+
+### 1.1.1 (2026-11-28) — audit-sweep release (both variants: 1.1.1 / 1.1.1-hybrid1)
+
+Fixes from the 2026-11-28 codebase audit (`~/workspace/argutus-audit-2026-11-28.md`). No locked design number or mechanic changed (fines, bounties, bonds and all money math untouched — verified transfer-clean by the audit and left alone). The public API still null-guards every entry point.
+
+- **HIGH-1 (hooks):** every hook (Factions, NPCs, Faith, Core, Companies, Vault) was cache-first — the `resolved`/`tried` latch was set before/without successful resolution, so the first failure was permanent. All hooks now follow the ArgutusNPCs 1.4.2 pattern: transient outcomes (target absent / not yet enabled / `manager()` still null / Vault provider not yet registered) NEVER latch; only a genuine reflective signature failure against an ENABLED target hard-caches, with a distinguishing `HARD-FAILED` log line. Sub-latches got the same discipline: `constitutionHookTried` and `townFieldsTried` are gone (null constitution-hook returns and per-field TownStore probes retry), constitution view methods resolve independently, and the Vault seam caches only a live provider. A new active `HookRetryDriver` (+ pure `HookRetryMath`, config `hooks.retry-interval-ticks` / `hooks.retry-max-attempts`) guarantees retry attempts after enable and fires a late-connect callback; enable-path `available()` verdicts are log-only and can no longer poison state.
+- **HIGH-3 (catch-up):** `JusticeManager.catchUp()` set `catchUpDone=true` unconditionally, so a dead NPCs hook at first enable permanently killed the §J1 import of NPCs POW holds / caught crimes and left later law codes with the wrong `lawPending` flag. `catchUpDone` is now set only after the hook-dependent work actually ran; a missing hook defers catch-up (partial progress saved — imports dedupe via `importedKeys`, codes via `lawCodeOf`) and it retries on the retry driver's late-connect callback, at the head of the next daily cycle, and on the next boot. `lawPending` derivation follows the corrected state.
+- **MED-7 (daily watermark):** the scheduler stamped `lastDailyDate` BEFORE running the cycle, converting a transient failure into a permanently skipped day. The watermark is now stamped (and saved) only after the cycle body succeeds; a failing body logs and retries on the next minute tick.
+- **MED-8 (atomic saves):** `JusticeStore.save()` wrote directly onto the live `justice.yml`. It now writes a temp file and atomically renames it over the live file.
+- **MED-14 (day boundary):** `today()` was a UTC epoch-day while the daily trigger is America/Detroit 04:00, so term days / probation / expiry rolled at 19:00–20:00 Detroit. `today()` (new pure `DayMath`) now uses the scheduler's zone + reset time, captured from config at enable so the two can never disagree; the NPCs hold import's captured-day conversion follows the same boundary.
+
+Tests: 69 → 86 per variant (new `HookRetryMathTest` 9, `DayMathTest` 6, `JusticeStoreAtomicTest` 2), green on both variants.

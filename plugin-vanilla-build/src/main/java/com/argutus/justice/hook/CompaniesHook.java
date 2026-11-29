@@ -30,12 +30,13 @@ import java.util.logging.Logger;
  * If Companies is absent: no private prisons; faction-run facilities
  * are unaffected.
  */
-public final class CompaniesHook {
+public final class CompaniesHook implements RetryableHook {
 
     public record CompanyInfo(UUID id, String name, UUID ceo, String industry, double treasury, int memberCount) {}
 
     private final Logger logger;
     private boolean resolved, ok;
+    private boolean absentWarned, notReadyWarned;
     private Object manager;
     private Method companiesM, byIdM, saveM;
     private Method cId, cName, cCeo, cIndustry, cTreasury, cTreasuryDeposit, cTreasuryWithdraw, cMemberCount;
@@ -44,14 +45,38 @@ public final class CompaniesHook {
 
     private boolean resolve() {
         if (resolved) return ok;
+        // Audit sweep 1.1.1 (HIGH-1): NPCs 1.4.2 semantics — transients
+        // (absent / not yet enabled / manager() still null) NEVER latch;
+        // only a genuine reflective failure against an ENABLED target
+        // hard-caches, with a distinguishing HARD-FAILED log line.
+        Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusCompanies");
+        if (plugin == null) {
+            if (!absentWarned) {
+                absentWarned = true;
+                logger.info("ArgutusCompanies not present (yet) - Justice private (company-run) prisons wait; the hook will retry.");
+            }
+            return false;
+        }
+        if (!plugin.isEnabled()) {
+            if (!notReadyWarned) {
+                notReadyWarned = true;
+                logger.info("ArgutusCompanies present but not enabled yet - Justice companies hook will retry.");
+            }
+            return false;
+        }
         resolved = true;
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusCompanies");
-            if (plugin == null) {
-                logger.info("ArgutusCompanies not present - Justice private (company-run) prisons are OFF.");
+            Object mgrObj = plugin.getClass().getMethod("manager").invoke(plugin);
+            if (mgrObj == null) {
+                // Enabled but its manager is not built yet: transient null-seam.
+                resolved = false;
+                if (!notReadyWarned) {
+                    notReadyWarned = true;
+                    logger.info("ArgutusCompanies enabled but manager() is null - Justice companies hook will retry.");
+                }
                 return false;
             }
-            manager = plugin.getClass().getMethod("manager").invoke(plugin);
+            manager = mgrObj;
             Class<?> mgr = manager.getClass();
             companiesM = mgr.getMethod("companies");
             byIdM = mgr.getMethod("byId", UUID.class);
@@ -69,13 +94,19 @@ public final class CompaniesHook {
             logger.info("ArgutusCompanies hooked - Justice corrections-industry contracts live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
-            logger.warning("ArgutusCompanies hook failed (" + e.getMessage() + ") - private prisons OFF.");
+            logger.warning("ArgutusCompanies hook HARD-FAILED (" + e.getMessage() + ") - genuine signature "
+                    + "failure against an enabled ArgutusCompanies; cached for this session, private prisons OFF.");
             ok = false;
             return false;
         }
     }
 
     public boolean available() { return resolve(); }
+
+    @Override public String hookName() { return "ArgutusCompanies"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     private CompanyInfo info(Object co) {
         if (co == null) return null;

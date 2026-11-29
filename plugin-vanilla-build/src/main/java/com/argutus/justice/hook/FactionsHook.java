@@ -46,7 +46,7 @@ import java.util.logging.Logger;
  * build without them leaves every constitution*() accessor on its
  * JusticeMath / PrisonMath government fallback, never an exception.
  */
-public final class FactionsHook {
+public final class FactionsHook implements RetryableHook {
 
     public record FactionInfo(UUID id, String name, String governmentId, UUID leader,
                               double treasuryBalance, Set<String> claims, Map<String, Long> claimTimes,
@@ -64,6 +64,7 @@ public final class FactionsHook {
 
     private final Logger logger;
     private boolean resolved, ok;
+    private boolean absentWarned, notReadyWarned;
     private Object plugin;
     private Object manager;
     private Method factionOfMethod, byIdMethod, allFactionsMethod, warsMethod, relationMethod, saveMethod;
@@ -77,7 +78,6 @@ public final class FactionsHook {
     // Constitution surface (Factions 1.4.0) — all optional, resolved tolerantly.
     private Method constitutionOfMethod, constitutionHookMethod;
     private Object constitutionHookObj;
-    private boolean constitutionHookTried;
     private Method viewGovernment, viewImprisonment, viewCourtReview, viewStatusOffense;
     private Method hookPrivatePrison, hookCommutation, hookImprisonment, hookCourtReview;
 
@@ -85,16 +85,41 @@ public final class FactionsHook {
 
     private boolean resolve() {
         if (resolved) return ok;
+        // Audit sweep 1.1.1 (HIGH-1): NPCs 1.4.2 semantics — a TRANSIENT
+        // outcome (target absent / not yet enabled / manager() still
+        // null) is NEVER cached; only a genuine reflective failure
+        // against an ENABLED target hard-caches, with a distinguishing
+        // HARD-FAILED log line. Before 1.1.1 the first outcome was
+        // latched permanently (resolved = true before the lookup).
+        Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
+        if (p == null) {
+            if (!absentWarned) {
+                absentWarned = true;
+                logger.warning("ArgutusFactions not present (yet) - ArgutusJustice faction systems wait "
+                        + "for it (law needs a lawgiver, SPEC J1); the hook will retry.");
+            }
+            return false;
+        }
+        if (!p.isEnabled()) {
+            if (!notReadyWarned) {
+                notReadyWarned = true;
+                logger.info("ArgutusFactions present but not enabled yet - Justice factions hook will retry.");
+            }
+            return false;
+        }
         resolved = true;
         try {
-            Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
-            if (p == null) {
-                logger.warning("ArgutusFactions not present - ArgutusJustice does not enable its faction "
-                        + "systems (law needs a lawgiver, SPEC J1).");
-                return false;
-            }
             plugin = p;
             manager = plugin.getClass().getMethod("manager").invoke(plugin);
+            if (manager == null) {
+                // Enabled but its manager is not built yet: transient null-seam.
+                resolved = false;
+                if (!notReadyWarned) {
+                    notReadyWarned = true;
+                    logger.info("ArgutusFactions enabled but manager() is null - Justice factions hook will retry.");
+                }
+                return false;
+            }
             Class<?> mgr = manager.getClass();
             factionOfMethod = mgr.getMethod("factionOf", UUID.class);
             byIdMethod = mgr.getMethod("byId", UUID.class);
@@ -137,13 +162,19 @@ public final class FactionsHook {
                         ? " (constitution surface resolved)." : " (no constitution surface - government math fallbacks)."));
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
-            logger.warning("ArgutusFactions hook failed (" + e.getMessage() + ") - Justice faction systems off.");
+            logger.warning("ArgutusFactions hook HARD-FAILED (" + e.getMessage() + ") - genuine signature "
+                    + "failure against an enabled ArgutusFactions; cached for this session, Justice faction systems off.");
             ok = false;
             return false;
         }
     }
 
     public boolean available() { return resolve(); }
+
+    @Override public String hookName() { return "ArgutusFactions"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     private boolean resolveTreasury(Object faction) {
         if (tBalance != null) return true;
@@ -320,32 +351,38 @@ public final class FactionsHook {
         try {
             Object view = constitutionOfMethod.invoke(plugin, factionId);
             if (view == null) return null;
-            if (viewGovernment == null) {
-                Class<?> vc = view.getClass();
-                try { viewGovernment = vc.getMethod("government"); } catch (NoSuchMethodException ignored) {}
-                try { viewImprisonment = vc.getMethod("imprisonmentAllowed"); } catch (NoSuchMethodException ignored) {}
-                try { viewCourtReview = vc.getMethod("courtReviewPower"); } catch (NoSuchMethodException ignored) {}
-                try { viewStatusOffense = vc.getMethod("statusOffenseAllowed", String.class); } catch (NoSuchMethodException ignored) {}
-            }
+            // Each view method resolves independently until it succeeds
+            // (1.1.1, HIGH-1): one missing method never blocks the rest.
+            Class<?> vc = view.getClass();
+            if (viewGovernment == null) try { viewGovernment = vc.getMethod("government"); } catch (NoSuchMethodException ignored) {}
+            if (viewImprisonment == null) try { viewImprisonment = vc.getMethod("imprisonmentAllowed"); } catch (NoSuchMethodException ignored) {}
+            if (viewCourtReview == null) try { viewCourtReview = vc.getMethod("courtReviewPower"); } catch (NoSuchMethodException ignored) {}
+            if (viewStatusOffense == null) try { viewStatusOffense = vc.getMethod("statusOffenseAllowed", String.class); } catch (NoSuchMethodException ignored) {}
             return view;
         } catch (ReflectiveOperationException | RuntimeException e) { return null; }
     }
 
-    /** The plugin-level constitution hook object, or null when absent. Resolved once, lazily. */
+    /**
+     * The plugin-level constitution hook object, or null when absent.
+     * Audit sweep 1.1.1 (HIGH-1): the old constitutionHookTried one-shot
+     * latch is gone — a null return (hook object not built yet) or an
+     * invoke failure is TRANSIENT and retried on the next call; only a
+     * non-null hook object is cached, with its method set resolved
+     * tolerantly exactly once.
+     */
     private Object constitutionHook() {
         if (!resolve() || constitutionHookMethod == null) return null;
-        if (constitutionHookTried) return constitutionHookObj;
-        constitutionHookTried = true;
+        if (constitutionHookObj != null) return constitutionHookObj;
         try {
-            constitutionHookObj = constitutionHookMethod.invoke(plugin);
-            if (constitutionHookObj != null) {
-                Class<?> hc = constitutionHookObj.getClass();
-                try { hookPrivatePrison = hc.getMethod("privatePrisonAllowed", UUID.class, boolean.class); } catch (NoSuchMethodException ignored) {}
-                try { hookCommutation = hc.getMethod("commutationAllowed", UUID.class, boolean.class); } catch (NoSuchMethodException ignored) {}
-                try { hookImprisonment = hc.getMethod("imprisonmentAllowed", UUID.class); } catch (NoSuchMethodException ignored) {}
-                try { hookCourtReview = hc.getMethod("courtReviewPower", UUID.class); } catch (NoSuchMethodException ignored) {}
-            }
-        } catch (ReflectiveOperationException | RuntimeException e) { constitutionHookObj = null; }
+            Object hookObj = constitutionHookMethod.invoke(plugin);
+            if (hookObj == null) return null;
+            Class<?> hc = hookObj.getClass();
+            try { hookPrivatePrison = hc.getMethod("privatePrisonAllowed", UUID.class, boolean.class); } catch (NoSuchMethodException ignored) {}
+            try { hookCommutation = hc.getMethod("commutationAllowed", UUID.class, boolean.class); } catch (NoSuchMethodException ignored) {}
+            try { hookImprisonment = hc.getMethod("imprisonmentAllowed", UUID.class); } catch (NoSuchMethodException ignored) {}
+            try { hookCourtReview = hc.getMethod("courtReviewPower", UUID.class); } catch (NoSuchMethodException ignored) {}
+            constitutionHookObj = hookObj;
+        } catch (ReflectiveOperationException | RuntimeException e) { return null; }
         return constitutionHookObj;
     }
 

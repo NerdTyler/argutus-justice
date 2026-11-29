@@ -16,7 +16,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.util.UUID;
 
 /**
- * ArgutusJustice 1.1.0 — the criminal-justice addon for the Argutus stack
+ * ArgutusJustice 1.1.1 — the criminal-justice addon for the Argutus stack
  * (SPEC.md §J1–§J14). Separate jar, softdepends on ArgutusFactions /
  * ArgutusCore / ArgutusNpcs / ArgutusFaith / ArgutusCompanies / Vault and
  * degrades per the §J1 matrix: no Factions -> faction systems stay off with
@@ -46,6 +46,18 @@ import java.util.UUID;
  * bouts), the R43 sedition commutation (win vs death = LIFE, never
  * acquittal), the §J14.7 refusal law, and the §J14.9 Director NEVER
  * list with the human -> NPC judge -> Director precedence.
+ *
+ * 1.1.1 is the audit-sweep release (2026-11-28 audit, HIGH-1/HIGH-3/
+ * MED-7/MED-8/MED-14): every hook follows the NPCs 1.4.2 retry
+ * discipline (transient outcomes never latch; genuine post-enable
+ * signature failures hard-cache with a HARD-FAILED log line) driven
+ * by an active HookRetryDriver; catchUpDone is set only after the
+ * §J1 hook-dependent work actually ran; the daily watermark stamps
+ * only after the cycle body succeeds; justice.yml saves are
+ * temp-file + atomic rename; and today() shares the scheduler's
+ * Detroit 04:00 day boundary. The public API below is unchanged and
+ * still null-guards every entry point. No locked number or mechanic
+ * changed.
  */
 public final class ArgutusJustice extends JavaPlugin {
     private JusticeManager manager;

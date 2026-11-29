@@ -17,25 +17,48 @@ import java.util.logging.Logger;
  * balances read 0 and money moves report false — treasury-side flows
  * (FactionsHook) still work.
  */
-public final class VaultHook {
+public final class VaultHook implements RetryableHook {
     private final Logger logger;
     private Economy economy;
-    private boolean tried;
+    private boolean absentWarned, notReadyWarned;
 
     public VaultHook(Logger logger) { this.logger = logger; }
 
     private Economy economy() {
-        if (tried) return economy;
-        tried = true;
-        if (Bukkit.getPluginManager().getPlugin("Vault") != null) {
-            var rsp = Bukkit.getServicesManager().getRegistration(Economy.class);
-            if (rsp != null) economy = rsp.getProvider();
+        if (economy != null) return economy;
+        // Audit sweep 1.1.1 (HIGH-1): the old one-shot `tried` latch is
+        // gone — Vault absent, or Vault present but no economy provider
+        // registered YET, are both TRANSIENT and retried on the next
+        // call; only a live provider is cached. (This seam is a service
+        // lookup, not reflection, so it never hard-fails.)
+        if (Bukkit.getPluginManager().getPlugin("Vault") == null) {
+            if (!absentWarned) {
+                absentWarned = true;
+                logger.info("Vault not present (yet) - Justice player-balance money is OFF "
+                        + "(treasury money still works); will retry.");
+            }
+            return null;
         }
-        if (economy == null) logger.info("Vault economy not present - Justice player-balance money is OFF (treasury money still works).");
+        var rsp = Bukkit.getServicesManager().getRegistration(Economy.class);
+        if (rsp == null || rsp.getProvider() == null) {
+            if (!notReadyWarned) {
+                notReadyWarned = true;
+                logger.info("Vault present but no economy provider registered yet - "
+                        + "Justice player-balance money will retry.");
+            }
+            return null;
+        }
+        economy = rsp.getProvider();
+        logger.info("Vault economy hooked - Justice player-balance money live.");
         return economy;
     }
 
     public boolean available() { return economy() != null; }
+
+    @Override public String hookName() { return "Vault"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return economy != null; }
+    @Override public boolean isHardFailed() { return false; }
 
     public double balance(UUID player) {
         Economy e = economy();

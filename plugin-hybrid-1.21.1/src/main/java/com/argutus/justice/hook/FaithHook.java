@@ -22,12 +22,13 @@ import java.util.logging.Logger;
  * intercession weighs on release negotiations (§J6). Without Faith,
  * heresy/apostasy articles cannot be enabled and faith inputs read none.
  */
-public final class FaithHook {
+public final class FaithHook implements RetryableHook {
 
     public record HolySite(String religionId, UUID holderFaction, String claimKey, String tier) {}
 
     private final Logger logger;
     private boolean resolved, ok;
+    private boolean absentWarned, notReadyWarned;
     private Object plugin;
     private Method stateFaithOf, majorityFaithOf, religionName, censurePressure;
     private Method managerMethod, managerData;
@@ -38,13 +39,28 @@ public final class FaithHook {
 
     private boolean resolve() {
         if (resolved) return ok;
+        // Audit sweep 1.1.1 (HIGH-1): NPCs 1.4.2 semantics — transients
+        // (absent / not yet enabled) NEVER latch; only a genuine
+        // reflective failure against an ENABLED target hard-caches,
+        // with a distinguishing HARD-FAILED log line.
+        Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusFaith");
+        if (p == null) {
+            if (!absentWarned) {
+                absentWarned = true;
+                logger.info("ArgutusFaith not present (yet) - Justice heresy/apostasy articles cannot be "
+                        + "enabled (no faith data); the hook will retry.");
+            }
+            return false;
+        }
+        if (!p.isEnabled()) {
+            if (!notReadyWarned) {
+                notReadyWarned = true;
+                logger.info("ArgutusFaith present but not enabled yet - Justice faith hook will retry.");
+            }
+            return false;
+        }
         resolved = true;
         try {
-            Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusFaith");
-            if (p == null) {
-                logger.info("ArgutusFaith not present - Justice heresy/apostasy articles cannot be enabled (no faith data).");
-                return false;
-            }
             plugin = p;
             Class<?> pc = p.getClass();
             stateFaithOf = pc.getMethod("stateFaithOf", UUID.class);
@@ -55,8 +71,10 @@ public final class FaithHook {
             try {
                 managerMethod = pc.getMethod("manager");
                 Object mgr = managerMethod.invoke(p);
+                if (mgr == null) throw new IllegalStateException("manager() null");
                 managerData = mgr.getClass().getMethod("data");
                 Object data = managerData.invoke(mgr);
+                if (data == null) throw new IllegalStateException("data() null");
                 dataTemples = data.getClass().getField("temples");
                 Object temples = dataTemples.get(data);
                 if (temples instanceof Map<?, ?> map && !map.isEmpty()) {
@@ -73,13 +91,19 @@ public final class FaithHook {
             logger.info("ArgutusFaith hooked - Justice faith interlocks (heresy/apostasy, ecclesiastical courts) live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
-            logger.warning("ArgutusFaith hook failed (" + e.getMessage() + ") - faith inputs off.");
+            logger.warning("ArgutusFaith hook HARD-FAILED (" + e.getMessage() + ") - genuine signature "
+                    + "failure against an enabled ArgutusFaith; cached for this session, faith inputs off.");
             ok = false;
             return false;
         }
     }
 
     public boolean available() { return resolve(); }
+
+    @Override public String hookName() { return "ArgutusFaith"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     public String stateFaithOf(UUID factionId) {
         if (!resolve() || factionId == null) return "";

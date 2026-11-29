@@ -4,9 +4,12 @@ import com.argutus.justice.hook.CompaniesHook;
 import com.argutus.justice.hook.CoreHook;
 import com.argutus.justice.hook.FactionsHook;
 import com.argutus.justice.hook.FaithHook;
+import com.argutus.justice.hook.HookRetryDriver;
 import com.argutus.justice.hook.NpcsHook;
+import com.argutus.justice.hook.RetryableHook;
 import com.argutus.justice.hook.VaultHook;
 import com.argutus.justice.logic.CombatMath;
+import com.argutus.justice.logic.DayMath;
 import com.argutus.justice.logic.JusticeMath;
 import com.argutus.justice.logic.LawMath;
 import com.argutus.justice.logic.PrisonMath;
@@ -82,6 +85,16 @@ public final class JusticeManager {
     private final CompaniesHook companies;
     private JusticeStore store;
     private JusticeData data;
+    private HookRetryDriver hookDriver;
+
+    // Audit sweep 1.1.1 (MED-14): the Justice day boundary — the
+    // scheduler's zone + reset time, captured from config at enable so
+    // the static today() and the daily trigger can never disagree.
+    // Before 1.1.1 today() was a UTC epoch-day while the trigger is
+    // America/Detroit 04:00, so term days / probation / expiry rolled
+    // at 19:00–20:00 Detroit instead of at the reset.
+    private static volatile ZoneId dayZone = ZoneId.of("America/Detroit");
+    private static volatile LocalTime dayReset = LocalTime.of(4, 0);
 
     // Transient (never persisted): last confinement warning per player prisoner.
     private final Map<String, Long> lastConfinementWarn = new HashMap<>();
@@ -100,11 +113,49 @@ public final class JusticeManager {
     public void enable() {
         store = new JusticeStore(plugin.getDataFolder());
         data = store.load();
+        try { dayZone = ZoneId.of(cfgS("timezone", "America/Detroit")); }
+        catch (Exception ignored) { /* keep the Detroit default */ }
+        try { dayReset = LocalTime.parse(cfgS("daily-reset-time", "04:00")); }
+        catch (Exception ignored) { /* keep the 04:00 default */ }
         if (!data.catchUpDone) catchUp();
+        // Audit sweep 1.1.1 (HIGH-1): the ACTIVE hook retry driver
+        // (NPCs 1.4.2 pattern) — guarantees the later available() calls
+        // the lazy hook resolution depends on, so a hook that loses the
+        // enable race by seconds still connects on a quiet server, and
+        // its late-connect callback re-runs a deferred catch-up (HIGH-3).
+        // The enable-path available() verdicts above/below are log-only
+        // now: with transient outcomes uncached they cannot poison state.
+        hookDriver = new HookRetryDriver(plugin, retryableHooks(),
+                plugin.getConfig().getLong("hooks.retry-interval-ticks", 300L),
+                plugin.getConfig().getInt("hooks.retry-max-attempts", 40),
+                this::onHookLateConnected);
+        hookDriver.start(100L);
         startScheduler();
     }
 
-    public void disable() { save(); }
+    public void disable() {
+        if (hookDriver != null) hookDriver.stop();
+        save();
+    }
+
+    /** Audit sweep 1.1.1 (HIGH-1): every hook in the package, in driver order. */
+    public List<RetryableHook> retryableHooks() {
+        return List.of(factions, npcs, faith, core, vault, companies);
+    }
+
+    /**
+     * A hook that was down at enable just connected. Subsystems that
+     * read available() dynamically need nothing — their next call
+     * simply succeeds. What WAS deferred at enable is the §J1 catch-up
+     * (HIGH-3), re-run here when either of its hook dependencies lands.
+     */
+    private void onHookLateConnected(String hookName) {
+        if (!"ArgutusFactions".equals(hookName) && !"ArgutusNpcs".equals(hookName)) return;
+        if (data == null || data.catchUpDone) return;
+        plugin.getLogger().info(hookName + " late connect: re-running the deferred Justice catch-up "
+                + "(§J1 NPCs import + law-code seeding).");
+        catchUp();
+    }
 
     public void save() {
         if (store == null || data == null) return;
@@ -120,7 +171,21 @@ public final class JusticeManager {
     public CompaniesHook companies() { return companies; }
     public VaultHook vault() { return vault; }
 
-    public static long today() { return System.currentTimeMillis() / 86_400_000L; }
+    /**
+     * The current Justice day (MED-14, 1.1.1): an epoch-day in the
+     * scheduler's zone, rolling at the daily reset time (Detroit
+     * 04:00 by default) — the same boundary the daily trigger uses,
+     * so term days, probation and expiry roll at the reset, not at
+     * 19:00–20:00 Detroit as the old UTC epoch-day did.
+     */
+    public static long today() {
+        return DayMath.epochDayAt(System.currentTimeMillis(), dayZone, dayReset);
+    }
+
+    /** The Justice day containing an instant (same boundary as today()). */
+    static long dayOfMillis(long millis) {
+        return DayMath.epochDayAt(millis, dayZone, dayReset);
+    }
 
     private double cfg(String path, double def) { return plugin.getConfig().getDouble(path, def); }
     private int cfgI(String path, int def) { return plugin.getConfig().getInt(path, def); }
@@ -2903,13 +2968,22 @@ public final class JusticeManager {
     public void startScheduler() {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             try {
-                ZoneId zone = ZoneId.of(cfgS("timezone", "America/Detroit"));
-                LocalTime reset = LocalTime.parse(cfgS("daily-reset-time", "04:00"));
-                var nowZ = java.time.ZonedDateTime.now(zone);
-                String todayStr = LocalDate.now(zone).toString();
-                if (!todayStr.equals(data.lastDailyDate) && !nowZ.toLocalTime().isBefore(reset)) {
-                    data.lastDailyDate = todayStr;
-                    runDailyCycle();
+                var nowZ = java.time.ZonedDateTime.now(dayZone);
+                String todayStr = LocalDate.now(dayZone).toString();
+                if (!todayStr.equals(data.lastDailyDate) && !nowZ.toLocalTime().isBefore(dayReset)) {
+                    // Audit sweep 1.1.1 (MED-7): the watermark is stamped
+                    // ONLY after the cycle body succeeds. Before 1.1.1 it
+                    // was assigned first, so an exception mid-cycle (or a
+                    // dead Factions hook failing the body) converted a
+                    // transient failure into a permanently skipped day.
+                    try {
+                        runDailyCycle();
+                        data.lastDailyDate = todayStr;
+                        save();
+                    } catch (Exception cycleEx) {
+                        plugin.getLogger().warning("Justice daily cycle failed (" + cycleEx.getMessage()
+                                + ") - day NOT marked done; will retry on the next minute tick.");
+                    }
                 }
             } catch (Exception e) {
                 plugin.getLogger().warning("Justice daily check failed: " + e.getMessage());
@@ -2972,11 +3046,33 @@ public final class JusticeManager {
     // ------------------------------------------------------------------
 
     private void catchUp() {
+        boolean factionsReady = factions.available();
         int codes = 0;
-        if (factions.available()) {
+        if (factionsReady) {
             for (FactionsHook.FactionInfo f : factions.allFactions()) { lawCodeOf(f.id()); codes++; }
         }
+        boolean npcsReady = npcs.available();
         int[] imported = importNpcsRecords();
+        // Audit sweep 1.1.1 (HIGH-3): catchUpDone is set ONLY after the
+        // hook-dependent work actually ran. Before 1.1.1 it was set
+        // unconditionally, so if npcs.available() was dead at first
+        // enable the §J1 import of NPCs POW holds / caught crimes NEVER
+        // happened — on any later boot either — and law codes created
+        // afterwards got the wrong lawPending flag (lawCodeOf derives
+        // it from !catchUpDone). A missing hook now leaves catchUpDone
+        // false and catch-up retries: on the hook retry driver's
+        // late-connect callback, at the head of the next daily cycle,
+        // and on the next boot. Partial progress is saved either way —
+        // imports dedupe through importedKeys and law codes through
+        // lawCodeOf, so a retry never double-imports.
+        if (!factionsReady || !npcsReady) {
+            save();
+            plugin.getLogger().warning("ArgutusJustice catch-up DEFERRED (factionsHook=" + factionsReady
+                    + ", npcsHook=" + npcsReady + ") - catchUpDone stays false and will retry; "
+                    + codes + " law codes seeded so far, " + imported[0] + " NPCs holds imported, "
+                    + imported[1] + " caught crimes imported.");
+            return;
+        }
         data.catchUpDone = true;
         save();
         plugin.getLogger().info("ArgutusJustice catch-up: " + codes + " pre-existing factions received default law codes (law-pending), "
@@ -3001,7 +3097,8 @@ public final class JusticeManager {
                     long capturedAtMillis = 0;
                     Object cap = h.get("capturedAt");
                     if (cap instanceof Number n) {
-                        if (n.longValue() > 100_000L) { capturedAtMillis = n.longValue(); capturedDay = capturedAtMillis / 86_400_000L; }
+                        // Millis -> Justice day on the MED-14 boundary (was a raw UTC epoch-day).
+                        if (n.longValue() > 100_000L) { capturedAtMillis = n.longValue(); capturedDay = dayOfMillis(capturedAtMillis); }
                         else capturedDay = n.longValue();
                     } else capturedDay = today();
                     if (capturedAtMillis == 0) capturedAtMillis = capturedDay * 86_400_000L;
@@ -3065,6 +3162,10 @@ public final class JusticeManager {
     // ------------------------------------------------------------------
 
     public void runDailyCycle() {
+        // Audit sweep 1.1.1 (HIGH-3): a deferred catch-up retries here
+        // too — the daily cycle is the guaranteed later caller if the
+        // retry driver's window passed with a hook still down.
+        if (!data.catchUpDone) catchUp();
         importNpcsRecords();
         dailyColdCases();
         dailyCombat();

@@ -29,34 +29,64 @@ import java.util.logging.Logger;
  * failing the whole hook. All map/list reads return snapshot copies —
  * callers never mutate NPCs' live structures through this hook.
  */
-public final class NpcsHook {
+public final class NpcsHook implements RetryableHook {
 
     private final Logger logger;
     private boolean resolved, ok;
+    private boolean absentWarned, notReadyWarned;
     private Object manager;
     private Method recordsMethod, townMethod;
     private Method rKind, rOwnerType, rOwnerId, rState, rId, rName;
     private Field townPrisoners, townCrimeLog, townAtrocity, townStores;
-    private boolean townFieldsTried;
 
     public NpcsHook(Logger logger) { this.logger = logger; }
 
     private boolean resolve() {
         if (resolved) return ok;
+        // Audit sweep 1.1.1 (HIGH-1 / HIGH-3): NPCs 1.4.2 semantics — a
+        // TRANSIENT outcome (NPCs absent / not yet enabled / manager
+        // still null) is NEVER cached, so the §J1 import seam can heal
+        // when NPCs late-connects; only a genuine reflective failure
+        // against an ENABLED NPCs hard-caches (HARD-FAILED log line).
+        // Before 1.1.1 the first outcome was latched permanently, and a
+        // dead hook at first enable silently killed the POW/crime
+        // import for the life of the JVM.
+        Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusNpcs");
+        if (plugin == null) {
+            if (!absentWarned) {
+                absentWarned = true;
+                logger.info("ArgutusNpcs not present (yet) - Justice has no citizens to prosecute; "
+                        + "player courts/prisons still work; the hook will retry.");
+            }
+            return false;
+        }
+        if (!plugin.isEnabled()) {
+            if (!notReadyWarned) {
+                notReadyWarned = true;
+                logger.info("ArgutusNpcs present but not enabled yet - Justice NPCs hook will retry.");
+            }
+            return false;
+        }
         resolved = true;
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusNpcs");
-            if (plugin == null) {
-                logger.info("ArgutusNpcs not present - Justice has no citizens to prosecute; player courts/prisons still work.");
-                return false;
-            }
-            try { manager = plugin.getClass().getMethod("manager").invoke(plugin); }
+            Object mgr;
+            try { mgr = plugin.getClass().getMethod("manager").invoke(plugin); }
             catch (NoSuchMethodException e) {
                 // Fall back to the manager field, like Faith's hook tolerates.
                 var f = plugin.getClass().getDeclaredField("manager");
                 f.setAccessible(true);
-                manager = f.get(plugin);
+                mgr = f.get(plugin);
             }
+            if (mgr == null) {
+                // Enabled but its manager is not built yet: transient null-seam.
+                resolved = false;
+                if (!notReadyWarned) {
+                    notReadyWarned = true;
+                    logger.info("ArgutusNpcs enabled but its manager is null - Justice NPCs hook will retry.");
+                }
+                return false;
+            }
+            manager = mgr;
             recordsMethod = manager.getClass().getMethod("records");
             try { townMethod = manager.getClass().getMethod("town"); } catch (NoSuchMethodException ignored) { townMethod = null; }
             Object probe = recordsMethod.invoke(manager);
@@ -71,13 +101,19 @@ public final class NpcsHook {
             logger.info("ArgutusNpcs hooked - Justice citizen prosecutions + prisoner migration live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
-            logger.warning("ArgutusNpcs hook failed (" + e.getMessage() + ") - citizen inputs read as empty.");
+            logger.warning("ArgutusNpcs hook HARD-FAILED (" + e.getMessage() + ") - genuine signature "
+                    + "failure against an enabled ArgutusNpcs; cached for this session, citizen inputs read as empty.");
             ok = false;
             return false;
         }
     }
 
     public boolean available() { return resolve(); }
+
+    @Override public String hookName() { return "ArgutusNpcs"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     private void ensureRecordMethods(Object rec) throws ReflectiveOperationException {
         if (rKind != null) return;
@@ -162,13 +198,16 @@ public final class NpcsHook {
     }
 
     private void ensureTownFields(Object town) {
-        if (townFieldsTried) return;
-        townFieldsTried = true;
+        // Audit sweep 1.1.1 (HIGH-1): the townFieldsTried one-shot latch
+        // is gone — each field is probed until it resolves; a field
+        // genuinely absent from the TownStore shape stays null and its
+        // read degrades, exactly as before, but a first-call miss can
+        // never freeze the other fields out.
         Class<?> tc = town.getClass();
-        try { townPrisoners = tc.getField("prisoners"); } catch (NoSuchFieldException ignored) {}
-        try { townCrimeLog = tc.getField("crimeLog"); } catch (NoSuchFieldException ignored) {}
-        try { townAtrocity = tc.getField("atrocity"); } catch (NoSuchFieldException ignored) {}
-        try { townStores = tc.getField("stores"); } catch (NoSuchFieldException ignored) {}
+        if (townPrisoners == null) try { townPrisoners = tc.getField("prisoners"); } catch (NoSuchFieldException ignored) {}
+        if (townCrimeLog == null) try { townCrimeLog = tc.getField("crimeLog"); } catch (NoSuchFieldException ignored) {}
+        if (townAtrocity == null) try { townAtrocity = tc.getField("atrocity"); } catch (NoSuchFieldException ignored) {}
+        if (townStores == null) try { townStores = tc.getField("stores"); } catch (NoSuchFieldException ignored) {}
     }
 
     private static Map<String, Map<String, Object>> snapshotMapOfMaps(Object raw) {
