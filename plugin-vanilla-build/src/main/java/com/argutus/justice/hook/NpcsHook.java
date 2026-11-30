@@ -37,7 +37,7 @@ public final class NpcsHook implements RetryableHook {
     private Object manager;
     private Method recordsMethod, townMethod;
     private Method rKind, rOwnerType, rOwnerId, rState, rId, rName;
-    private Field townPrisoners, townCrimeLog, townAtrocity, townStores;
+    private Field townPrisoners, townCrimeLog, townStores;
 
     public NpcsHook(Logger logger) { this.logger = logger; }
 
@@ -174,10 +174,6 @@ public final class NpcsHook implements RetryableHook {
         return null;
     }
 
-    public boolean citizenExists(String npcId) {
-        return recordById(npcId) != null;
-    }
-
     /** Display name of a citizen record, or null when the record (or NPCs) is absent. */
     public String citizenName(String npcId) {
         Object rec = recordById(npcId);
@@ -206,7 +202,6 @@ public final class NpcsHook implements RetryableHook {
         Class<?> tc = town.getClass();
         if (townPrisoners == null) try { townPrisoners = tc.getField("prisoners"); } catch (NoSuchFieldException ignored) {}
         if (townCrimeLog == null) try { townCrimeLog = tc.getField("crimeLog"); } catch (NoSuchFieldException ignored) {}
-        if (townAtrocity == null) try { townAtrocity = tc.getField("atrocity"); } catch (NoSuchFieldException ignored) {}
         if (townStores == null) try { townStores = tc.getField("stores"); } catch (NoSuchFieldException ignored) {}
     }
 
@@ -249,21 +244,6 @@ public final class NpcsHook implements RetryableHook {
             if (raw instanceof Collection<?> col) for (Object o : col) if (o != null) out.add(String.valueOf(o));
             return out;
         } catch (ReflectiveOperationException | RuntimeException e) { return List.of(); }
-    }
-
-    /**
-     * Snapshot of NPCs' atrocity ledger: playerUuid -> {infamy,
-     * lastDecay, outlawUntil, debt, debtOwnerType, debtOwnerId,
-     * killLog}. A recorded atrocity is automatically an offense record
-     * (§J2 murder-of-civilian mirror). Empty when NPCs is absent.
-     */
-    public Map<String, Map<String, Object>> atrocity() {
-        Object town = town();
-        if (town == null) return Map.of();
-        ensureTownFields(town);
-        if (townAtrocity == null) return Map.of();
-        try { return snapshotMapOfMaps(townAtrocity.get(town)); }
-        catch (ReflectiveOperationException | RuntimeException e) { return Map.of(); }
     }
 
     /** The food-chest reference designated for an owner key (prisoners eat from it, fed last — §J6), or null. */

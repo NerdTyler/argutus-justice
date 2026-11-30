@@ -1,5 +1,5 @@
 name: ArgutusJustice
-version: 1.1.1-hybrid1
+version: 1.1.9-hybrid1
 main: com.argutus.justice.ArgutusJustice
 api-version: '1.21'
 author: Gord (for Argutus Gaming)
@@ -8,7 +8,7 @@ softdepend: [ArgutusFactions, ArgutusCore, ArgutusNpcs, ArgutusFaith, ArgutusCom
 commands:
   justice:
     description: ArgutusJustice hub - law code, warrants and bounties, court docket, prisons, your case, records
-    usage: /justice [help|law|offenses|warrant|arrest|bounty|docket|plea|vote|trial|sentence|review|prison|facility|case|escape|bribe|petition|oath|contract|records|ledger]
+    usage: /justice [help|law|report|offenses|warrant|arrest|bounty|docket|plea|vote|trial|combat|combatresult|sentence|review|prison|facility|custody|case|escape|bribe|commute|ransom|petition|oath|amnesty|contract|records|ledger]
     permission: argutusjustice.use
 permissions:
   argutusjustice.use:

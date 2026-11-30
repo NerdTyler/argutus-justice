@@ -96,4 +96,38 @@ class PrisonMathTest {
         assertEquals(0.5, PrisonMath.petitionCredibility(2), 0.001);
         assertEquals(0.25, PrisonMath.petitionCredibility(10), 0.001); // floor
     }
+    /** Shipped-code audit NEW-1 (1.1.8): an oath-break is recordable only
+     *  by an authority of the faction the oath was sworn TO — the full
+     *  truth table, so no leg can reopen the anyone-can-brand-anyone hole. */
+    @Test void oathBreakNeedsTheCaptorAuthority() {
+        assertTrue(PrisonMath.oathBreakRecordable(true, false, true),
+                "the captor faction's authority records the break");
+        assertFalse(PrisonMath.oathBreakRecordable(true, false, false),
+                "a stranger — or an authority of any OTHER faction — cannot brand the oath-holder");
+        assertFalse(PrisonMath.oathBreakRecordable(false, false, true), "no oath on record, nothing to break");
+        assertFalse(PrisonMath.oathBreakRecordable(true, true, true), "an already-broken oath is not recorded twice");
+        assertFalse(PrisonMath.oathBreakRecordable(false, false, false));
+        assertFalse(PrisonMath.oathBreakRecordable(false, true, false));
+    }
+    /** Parity pin (1.1.2, audit V11): one suppression floor for both legs —
+     *  at or below it, NO suppression acts (FORCE at 0% rolled deaths over
+     *  no riot); above it, all three modes may act. */
+    @Test void riotSuppressionFloorIsShared() {
+        assertEquals(0.3, PrisonMath.RIOT_SUPPRESSION_FLOOR, 0.0001);
+        assertFalse(PrisonMath.riotSuppressible(0.0));
+        assertFalse(PrisonMath.riotSuppressible(0.3));   // the floor itself is not a riot
+        assertTrue(PrisonMath.riotSuppressible(0.31));
+        assertTrue(PrisonMath.riotSuppressible(1.5));
+    }
+    /** Parity pin (1.1.2, audit V5): RIOT is a lawful escape method on every
+     *  surface — the manager once accepted it while no surface admitted it. */
+    @Test void escapeMethodsIncludeRiot() {
+        assertEquals(java.util.List.of("TUNNEL", "WALKOUT", "RIOT"), PrisonMath.ESCAPE_METHODS);
+        assertTrue(PrisonMath.isEscapeMethod("tunnel"));
+        assertTrue(PrisonMath.isEscapeMethod("Walkout"));
+        assertTrue(PrisonMath.isEscapeMethod("RIOT"));
+        assertFalse(PrisonMath.isEscapeMethod("bribe")); // bribery is not a project
+        assertFalse(PrisonMath.isEscapeMethod(""));
+        assertFalse(PrisonMath.isEscapeMethod(null));
+    }
 }

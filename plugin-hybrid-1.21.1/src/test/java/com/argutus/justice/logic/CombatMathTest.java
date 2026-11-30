@@ -275,4 +275,20 @@ class CombatMathTest {
         assertTrue(CombatMath.directorMaySentenceWithDemand(true, false, true));   // accused failed to appear: forfeit path
         assertTrue(CombatMath.directorMaySentenceWithDemand(false, false, false)); // no demand, no suspension
     }
+
+    /** Parity pin (1.1.2, audit V6): the grounds list every surface offers
+     *  (GUI buttons, text completion, usage line) must be EXACTLY the set
+     *  refusalLawful recognises — a surface offering a narrower set records
+     *  lawful refusals as unlawful. */
+    @Test void refusalGroundsListIsExactlyTheLawfulSet() {
+        assertEquals(8, CombatMath.LAWFUL_REFUSAL_GROUNDS.size());
+        for (String g : CombatMath.LAWFUL_REFUSAL_GROUNDS) {
+            assertTrue(CombatMath.refusalLawful(g), g + " must be lawful");
+            assertTrue(CombatMath.refusalLawful(g.toLowerCase()), g + " must be lawful in any case");
+        }
+        assertFalse(CombatMath.refusalLawful("NONE"));      // the old GUI "OTHER" trap
+        assertFalse(CombatMath.refusalLawful("SEDITION"));  // R43: no sedition ground exists
+        assertFalse(CombatMath.refusalLawful(""));
+        assertFalse(CombatMath.refusalLawful(null));
+    }
 }

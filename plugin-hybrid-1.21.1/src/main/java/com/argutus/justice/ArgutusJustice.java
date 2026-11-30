@@ -77,6 +77,9 @@ public final class ArgutusJustice extends JavaPlugin {
         JusticeHub hub = new JusticeHub(manager);
         getServer().getPluginManager().registerEvents(hub, this);
         JusticeCommand cmd = new JusticeCommand(hub, manager);
+        // 1.1.8: the command is also a Listener — its quit handler clears
+        // the text leg's Execute arm, so no arm survives a relog (audit NEW-2).
+        getServer().getPluginManager().registerEvents(cmd, this);
         if (getCommand("justice") != null) {
             getCommand("justice").setExecutor(cmd);
             getCommand("justice").setTabCompleter(cmd);

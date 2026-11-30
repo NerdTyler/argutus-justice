@@ -5,7 +5,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>com.argutus</groupId>
     <artifactId>ArgutusJustice</artifactId>
-    <version>1.1.1</version>
+    <version>1.1.9</version>
     <packaging>jar</packaging>
     <name>ArgutusJustice</name>
     <description>Criminal-justice addon for Argutus Gaming - per-faction law codes, evidence and warrants, per-government courts, sentences, the full prison system (jail/prison/stockade, escapes, commutation, bribery, negotiation), private prisons and the Director fallback jurisdiction</description>

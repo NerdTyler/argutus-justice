@@ -105,4 +105,88 @@ class JusticeMathTest {
         assertEquals(0.5, JusticeMath.correctionsBidPenalty(5, 10), 0.001); // stained record floor
         assertEquals(0.87, JusticeMath.correctionsBidPenalty(1, 1), 0.001);
     }
+    /** Parity pin (1.1.2, audit V13): the paging arithmetic every GUI panel
+     *  shares — pages tile the FULL collection with no gap and no overlap,
+     *  so a paged GUI reads the same dataset as the uncapped text list. */
+    @Test void paginationTilesTheWholeCollection() {
+        assertEquals(1, JusticeMath.pageCount(0, 45));
+        assertEquals(1, JusticeMath.pageCount(45, 45));
+        assertEquals(2, JusticeMath.pageCount(46, 45));
+        assertEquals(3, JusticeMath.pageCount(100, 45));
+        assertEquals(0, JusticeMath.clampPage(-2, 100, 45));
+        assertEquals(2, JusticeMath.clampPage(99, 100, 45));
+        // Tiling: consecutive pages cover [0, total) exactly.
+        int total = 100, size = 45, covered = 0;
+        for (int pg = 0; pg < JusticeMath.pageCount(total, size); pg++) {
+            assertEquals(covered, JusticeMath.pageFrom(pg, total, size));
+            covered = JusticeMath.pageTo(pg, total, size);
+        }
+        assertEquals(total, covered);
+        // Out-of-range pages clamp onto the last page's window, never past the end.
+        assertEquals(JusticeMath.pageFrom(2, total, size), JusticeMath.pageFrom(99, total, size));
+        assertEquals(total, JusticeMath.pageTo(99, total, size));
+        assertEquals(0, JusticeMath.pageTo(0, 0, 45));
+    }
+    /** Mop-up pin (1.1.3, re-audit N3–N7 + V13 residual): the page sizes the
+     *  newly-paged panels use — facility held (27), custody assign (18),
+     *  custody petitions (9), Your Case rows (9), filed petitions / review
+     *  queue (4), rap sheet (40) — tile their collections exactly, so every
+     *  one of those panels now windows the same list its text twin prints. */
+    @Test void mopUpPageSizesTileExactly() {
+        for (int size : new int[]{27, 18, 9, 4, 40}) {
+            for (int total : new int[]{0, 1, size, size + 1, size * 3 + 2}) {
+                int covered = 0;
+                for (int pg = 0; pg < JusticeMath.pageCount(total, size); pg++) {
+                    assertEquals(covered, JusticeMath.pageFrom(pg, total, size));
+                    covered = JusticeMath.pageTo(pg, total, size);
+                }
+                assertEquals(total, covered);
+                // A stale page (list shrank while the panel was closed) clamps
+                // onto the last page instead of windowing past the end.
+                assertEquals(JusticeMath.pageFrom(JusticeMath.pageCount(total, size) - 1, total, size),
+                        JusticeMath.pageFrom(99, total, size));
+            }
+        }
+    }
+
+    @Test void arrestActionableMirrorsTheManagerRule() {
+        // Pre-deploy fix PD-1: the text arrest completion offers exactly the
+        // records this predicate admits — the manager's §J3 rule, stated once.
+        assertTrue(JusticeMath.arrestActionable("WARRANT", false));  // foreign bounty hunter, warrant stands
+        assertTrue(JusticeMath.arrestActionable("WARRANT", true));
+        assertTrue(JusticeMath.arrestActionable("OPEN", true));      // jurisdiction authority, own ground
+        assertFalse(JusticeMath.arrestActionable("OPEN", false));    // stranger, no warrant — the manager refuses
+        assertFalse(JusticeMath.arrestActionable("DOCKETED", true)); // terminal whoever asks
+        assertFalse(JusticeMath.arrestActionable("CLOSED", false));
+        assertFalse(JusticeMath.arrestActionable(null, true));
+    }
+
+    @Test void warrantActionableRefusesTerminalRecords() {
+        // Full-audit fix FA-J5: issueWarrant flips only OPEN / WARRANT
+        // records; a DOCKETED record is already before the court and a
+        // CLOSED one is spent — the warrant completion offers exactly this set.
+        assertTrue(JusticeMath.warrantActionable("OPEN"));
+        assertTrue(JusticeMath.warrantActionable("WARRANT"));   // re-issue stands
+        assertFalse(JusticeMath.warrantActionable("DOCKETED"));
+        assertFalse(JusticeMath.warrantActionable("CLOSED"));
+        assertFalse(JusticeMath.warrantActionable(null));
+        assertFalse(JusticeMath.warrantActionable(""));
+    }
+
+    @Test void pleaAndJuryWindowsMatchTheGuiOpenSet() {
+        // Full-audit fixes FA-J6 / FA-J7: pleas and jury votes land only in
+        // the states the case panel renders their buttons in — the manager
+        // enforces the same window on the text leg.
+        for (String open : new String[]{"OPEN", "AWAITING_HUMAN", "COMBAT_PENDING"}) {
+            assertTrue(JusticeMath.pleaActionable(open), open);
+            assertTrue(JusticeMath.juryVoteActionable(open), open);
+        }
+        for (String shut : new String[]{"HUMAN_TRIED", "MACHINE_SENTENCED", "UNDER_REVIEW",
+                "DISMISSED", "FINAL", "ACQUITTED"}) {
+            assertFalse(JusticeMath.pleaActionable(shut), shut);
+            assertFalse(JusticeMath.juryVoteActionable(shut), shut);
+        }
+        assertFalse(JusticeMath.pleaActionable(null));
+        assertFalse(JusticeMath.juryVoteActionable(null));
+    }
 }

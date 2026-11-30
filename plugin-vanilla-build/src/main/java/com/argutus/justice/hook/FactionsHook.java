@@ -282,11 +282,6 @@ public final class FactionsHook implements RetryableHook {
         return false;
     }
 
-    public boolean isAtWar(UUID factionId) {
-        for (WarInfo w : wars()) if (w.active() && (w.a().equals(factionId) || w.b().equals(factionId))) return true;
-        return false;
-    }
-
     public String relationBetween(UUID aId, UUID bId) {
         if (!resolve() || aId == null || bId == null) return "NEUTRAL";
         try {
@@ -324,17 +319,6 @@ public final class FactionsHook implements RetryableHook {
             saveMethod.invoke(manager);
             return !(result instanceof Boolean b) || b;
         } catch (ReflectiveOperationException e) { return false; }
-    }
-
-    /** Move money between treasuries; returns the amount actually moved (0 if the source cannot pay). */
-    public double transfer(UUID fromId, UUID toId, double amount) {
-        if (amount <= 0) return 0;
-        double avail = treasuryBalance(fromId);
-        double move = Math.min(amount, avail);
-        if (move <= 0) return 0;
-        if (!treasuryWithdraw(fromId, move)) return 0;
-        if (!treasuryDeposit(toId, move)) { treasuryDeposit(fromId, move); return 0; }
-        return move;
     }
 
     // ------------------------------------------------------------ constitution (Factions 1.4.0)

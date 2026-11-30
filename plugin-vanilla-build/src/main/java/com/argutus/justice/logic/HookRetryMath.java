@@ -3,8 +3,9 @@ package com.argutus.justice.logic;
 import java.util.Collection;
 
 /**
- * Audit sweep 1.1.1 (HIGH-1) — the hook retry driver's decision logic,
- * pure and tested. Ported from ArgutusNPCs 1.4.2 (§34), where the same
+ * The hook retry driver's decision logic (SPEC §J1: the hook seams
+ * and their degradation matrix), pure and tested. Audit sweep 1.1.1
+ * (HIGH-1). Ported from ArgutusNPCs 1.4.2 (§34), where the same
  * disease bit first: lazy hook resolution alone is not enough, because
  * nothing guarantees a later available() call on a quiet server — the
  * driver is the guaranteed caller.

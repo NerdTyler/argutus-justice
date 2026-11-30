@@ -3,6 +3,8 @@ package com.argutus.justice.command;
 import com.argutus.justice.JusticeManager;
 import com.argutus.justice.gui.JusticeHub;
 import com.argutus.justice.hook.FactionsHook;
+import com.argutus.justice.logic.CombatMath;
+import com.argutus.justice.logic.FlowMath;
 import com.argutus.justice.logic.JusticeMath;
 import com.argutus.justice.logic.LawMath;
 import com.argutus.justice.logic.PrisonMath;
@@ -15,6 +17,9 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -38,14 +43,35 @@ import java.util.UUID;
  * Replies are prefixed §e[Justice] (results) / §c[Justice] (errors),
  * the Justice house voice.
  */
-public final class JusticeCommand implements CommandExecutor, TabCompleter {
+public final class JusticeCommand implements CommandExecutor, TabCompleter, Listener {
 
     private final JusticeHub hub;
     private final JusticeManager manager;
+    /** Custody execute is a two-step confirm on BOTH legs (parity fix
+     *  1.1.2, audit V10): player -> custody id armed by a first
+     *  invocation; a second identical invocation executes. Mirrors
+     *  the GUI's executeArmed. 1.1.8 (shipped-code audit NEW-2): the
+     *  arm is STAMPED and lives only inside flow.arm-ttl-seconds —
+     *  a stale second invocation re-arms instead of executing — and
+     *  quitting clears it: nothing armed survives a relog. */
+    private final java.util.Map<UUID, String> executeArmed = new java.util.HashMap<>();
+    private final java.util.Map<UUID, Long> executeArmedAt = new java.util.HashMap<>();
 
     public JusticeCommand(JusticeHub hub, JusticeManager manager) {
         this.hub = hub;
         this.manager = manager;
+    }
+
+    /** Two-click arm lifetime (1.1.8, audit NEW-2): flow.arm-ttl-seconds, default 120 — the GUI's window. */
+    private long armTtlMillis() {
+        return Math.max(1, manager.plugin().getConfig().getLong("flow.arm-ttl-seconds", 120)) * 1000L;
+    }
+
+    /** Nothing armed survives a relog (1.1.8, audit NEW-2): the text leg's arm clears on quit, like the hub's. */
+    @EventHandler
+    public void onQuit(PlayerQuitEvent e) {
+        executeArmed.remove(e.getPlayer().getUniqueId());
+        executeArmedAt.remove(e.getPlayer().getUniqueId());
     }
 
     // ------------------------------------------------------------ helpers
@@ -114,12 +140,20 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
             case "report" -> report(p, f, args);
             case "offenses" -> offenses(p, f);
             case "warrant" -> {
-                if (!requireAuthority(p, p, f)) return true;
+                // No command pre-gate (parity fix 1.1.2, audit V7): the manager
+                // itself checks JURISDICTION authority — an authority of any
+                // other faction is refused there, exactly as the GUI refuses.
                 if (args.length < 2) { info(p, "Usage: /justice warrant <offense record id> (see /justice offenses)"); return true; }
-                ok(p, manager.issueWarrant(args[1], p.getName()));
+                ok(p, manager.issueWarrant(args[1], p));
             }
             case "arrest" -> {
-                if (!requireAuthority(p, p, f)) return true;
+                // No command pre-gate (parity fix 1.1.2, audit V8): the manager's
+                // §J3 rule is the single rule on both legs — an active WARRANT
+                // may be delivered by anyone (a non-member of the jurisdiction
+                // is paid the bounty); without a warrant only a jurisdiction
+                // authority may arrest. The old own-faction-authority pre-gate
+                // blocked the bounty hunter the law pays and implied an
+                // authority the manager never granted.
                 if (args.length < 2) { info(p, "Usage: /justice arrest <offense record id>"); return true; }
                 ok(p, manager.arrest(args[1], p));
             }
@@ -154,7 +188,7 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
             case "escape" -> {
                 CustodyRec cu = ownCustody(p);
                 if (cu == null) { err(p, "You are not in custody — there is nothing to escape from."); return true; }
-                if (args.length < 2) { info(p, "Usage: /justice escape <tunnel|walkout> — bribery is /justice bribe <amount>"); return true; }
+                if (args.length < 2) { info(p, "Usage: /justice escape <tunnel|walkout|riot> — bribery is /justice bribe <amount>"); return true; }
                 ok(p, manager.startEscape(cu.id, p, args[1].toUpperCase(Locale.ROOT)));
             }
             case "bribe" -> {
@@ -264,7 +298,7 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
             case "banprison" -> {
                 if (!requireLeader(p, p, f)) return;
                 if (args.length < 3) { info(p, "Usage: /justice law banprison <on|off> — the Republic's private-prison ban article (§J13)"); return; }
-                ok(p, manager.setPrivatePrisonBan(f.id(), args[2].equalsIgnoreCase("on") || args[2].equalsIgnoreCase("true"), p.getName()));
+                ok(p, manager.setPrivatePrisonBan(f.id(), args[2].equalsIgnoreCase("on") || args[2].equalsIgnoreCase("true"), p));
             }
             case "combat" -> {
                 if (!requireLeader(p, p, f)) return;
@@ -350,7 +384,8 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                 ok(p, manager.answerCombatDemand(args[2], p, true, ""));
             }
             case "refuse" -> {
-                if (args.length < 4) { info(p, "Usage: /justice combat refuse <case id> <grounds> — lawful grounds: INELIGIBLE_BAND SERIAL_DEMAND FORBIDDING_FAITH ASSEMBLY_VOTE CONSENT_LIMB_FAILED ARTICLE_BANNED CONSTITUTION (§J14.7; anything else is UNLAWFUL)"); return; }
+                if (args.length < 4) { info(p, "Usage: /justice combat refuse <case id> <grounds> — lawful grounds: "
+                        + String.join(" ", CombatMath.LAWFUL_REFUSAL_GROUNDS) + " (§J14.7; anything else is UNLAWFUL)"); return; }
                 ok(p, manager.answerCombatDemand(args[2], p, false, args[3].toUpperCase(Locale.ROOT)));
             }
             case "vote" -> {
@@ -451,9 +486,14 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
         for (OffenseRec o : manager.data().offenses) {
             if (!"WARRANT".equals(o.status)) continue;
             any = true;
+            // The record id rides the readout (pre-deploy fix PD-1): the GUI
+            // bounty panel prints it and /justice arrest requires it — a
+            // text-only hunter could see the bounty but never the argument
+            // his own command needs.
             info(p, "WANTED " + o.offenderName + " — " + LawMath.label(o.offenseId)
+                    + ", record " + o.id
                     + ", jurisdiction " + manager.nameOf(o.faction) + ", bounty " + money(o.bounty)
-                    + " (alive: full · dead: half, §J3)");
+                    + " (alive: full · dead: half, §J3 — /justice arrest " + o.id + ")");
         }
         if (!any) info(p, "The bounty board is empty. Nobody is wanted anywhere.");
     }
@@ -504,12 +544,14 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
         if (!requireFaction(p, f)) return;
         if (args.length > 1 && !args[1].equalsIgnoreCase("list")) { info(p, "Usage: /justice prison list"); return; }
         boolean any = false;
+        // 1.1.9: per-facility held counts from one grouping pass, not a custody rescan per facility.
+        var custodyByFacility = manager.data().custodyByFacility();
         for (var fac : manager.data().facilities) {
             boolean own = "FACTION".equals(fac.operatorKind) && sameId(f.id(), fac.ownerId);
             boolean companyForUs = "COMPANY".equals(fac.operatorKind) && sameId(f.id(), fac.clientFaction);
             if (!own && !companyForUs) continue;
             any = true;
-            int held = manager.data().custodyInFacility(fac.id).size();
+            int held = custodyByFacility.getOrDefault(fac.id, java.util.List.of()).size();
             PrisonMath.Facility tier;
             try { tier = PrisonMath.Facility.valueOf(fac.tier.toUpperCase(Locale.ROOT)); }
             catch (IllegalArgumentException e) { tier = PrisonMath.Facility.JAIL; }
@@ -517,14 +559,20 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                     + ", guards " + fac.guardsAssigned + ", alertness " + fac.alertness
                     + ", corruption " + String.format(Locale.US, "%.0f", fac.corruption) + "%"
                     + ", riot " + String.format(Locale.US, "%.0f", fac.riotPressure * 100) + "%"
-                    + ", fed " + (fac.fedToday ? "yes" : "NO") + ", " + fac.status);
+                    + ", fed " + (fac.fedToday ? "yes" : "NO")
+                    + ", deaths in custody " + fac.deathsInCustody + ", escapes " + fac.escapes
+                    + ", " + fac.status);
         }
         if (!any) info(p, "No facilities stand for " + f.name() + " — /justice facility designate <JAIL|STOCKADE|PRISON>.");
     }
 
     private void facility(Player p, FactionsHook.FactionInfo f, String[] args) {
-        if (args.length < 2) { info(p, "Facility: designate <tier> · company <tier> · close <id> · audit <id> · riot <id> <feed|concede|force>"); return; }
+        if (args.length < 2) { info(p, "Facility: designate <tier> · company <tier> · detail <id> · close <id> · audit <id> · riot <id> <feed|concede|force>"); return; }
         switch (args[1].toLowerCase(Locale.ROOT)) {
+            case "detail" -> {
+                if (args.length < 3) { info(p, "Usage: /justice facility detail <facility id> — the facility's record and everyone it holds"); return; }
+                facilityDetail(p, args[2]);
+            }
             case "designate" -> {
                 if (args.length < 3) { info(p, "Usage: /justice facility designate <JAIL|STOCKADE|PRISON> — at your location"); return; }
                 ok(p, manager.designateFacility(p, args[2].toUpperCase(Locale.ROOT)));
@@ -545,7 +593,36 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                 if (args.length < 4) { info(p, "Usage: /justice facility riot <facility id> <feed|concede|force>"); return; }
                 ok(p, manager.suppressRiot(args[2], p, args[3].toUpperCase(Locale.ROOT)));
             }
-            default -> info(p, "Facility: designate <tier> · company <tier> · close <id> · audit <id> · riot <id> <feed|concede|force>");
+            default -> info(p, "Facility: designate <tier> · company <tier> · detail <id> · close <id> · audit <id> · riot <id> <feed|concede|force>");
+        }
+    }
+
+    /**
+     * The facility detail's text readout (full-audit fix FA-J2): the
+     * facility header the GUI detail prints, plus its held prisoners —
+     * subject name, custody id, kind, captured day, escape attempts,
+     * ransom. The text leg previously printed per-facility held COUNTS
+     * only, and no subcommand tied a custody id to a facility or a name.
+     */
+    private void facilityDetail(Player p, String facilityId) {
+        var fac = manager.data().facilityById(facilityId);
+        if (fac == null) { err(p, "No such facility: " + facilityId); return; }
+        var held = manager.data().custodyInFacility(fac.id);
+        PrisonMath.Facility tier;
+        try { tier = PrisonMath.Facility.valueOf(fac.tier.toUpperCase(Locale.ROOT)); }
+        catch (IllegalArgumentException e) { tier = PrisonMath.Facility.JAIL; }
+        ok(p, fac.tier + " — " + fac.id + " (" + fac.operatorKind + ") at " + fac.world + " " + fac.x + "," + fac.y + "," + fac.z
+                + " (" + fac.claimKey + ")");
+        info(p, " Held " + held.size() + "/" + PrisonMath.capacity(tier) + ", guards " + fac.guardsAssigned
+                + ", alertness " + fac.alertness + ", corruption " + String.format(Locale.US, "%.0f", fac.corruption) + "%"
+                + ", riot " + String.format(Locale.US, "%.0f", fac.riotPressure * 100) + "%"
+                + ", fed " + (fac.fedToday ? "yes" : "NO") + ", last audit day " + fac.lastAuditDay
+                + ", deaths in custody " + fac.deathsInCustody + ", escapes " + fac.escapes + ", " + fac.status);
+        if (held.isEmpty()) { info(p, " This facility holds nobody."); return; }
+        for (CustodyRec cu : held) {
+            info(p, " " + cu.subjectName + " — custody " + cu.id + ", " + cu.kind
+                    + ", captured day " + cu.capturedDay + ", escape attempts " + cu.escapeAttempts
+                    + ", ransom " + money(manager.ransomQuote(cu)));
         }
     }
 
@@ -565,7 +642,29 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                 ok(p, manager.pardonCustody(args[2], p));
             }
             case "execute" -> {
-                if (args.length < 3) { info(p, "Usage: /justice custody execute <custody id>"); return; }
+                if (args.length < 3) { info(p, "Usage: /justice custody execute <custody id> — twice: the first run arms it, the second executes"); return; }
+                // Two-step confirm, the GUI's safeguard on the text leg too
+                // (parity fix 1.1.2, audit V10): the most irreversible action
+                // in the plugin no longer fires on a single typed command.
+                // 1.1.8 (audit NEW-2): the second invocation executes only
+                // inside the arm window (FlowMath.stateLive) — a stale arm
+                // re-arms below and never fires.
+                Long armedAt = executeArmedAt.get(p.getUniqueId());
+                boolean liveArm = args[2].equals(executeArmed.get(p.getUniqueId()))
+                        && armedAt != null && FlowMath.stateLive(armedAt, System.currentTimeMillis(), armTtlMillis());
+                if (!liveArm) {
+                    executeArmed.put(p.getUniqueId(), args[2]);
+                    executeArmedAt.put(p.getUniqueId(), System.currentTimeMillis());
+                    CustodyRec target = manager.data().custodyById(args[2]);
+                    if (target == null) { executeArmed.remove(p.getUniqueId()); executeArmedAt.remove(p.getUniqueId()); err(p, "No such custody record."); return; }
+                    err(p, "EXECUTE " + target.subjectName + " (" + args[2] + ")? This is the worst atrocity class"
+                            + " — deaths-ledgered, annals-posted, a grievance on your faction forever."
+                            + " Run /justice custody execute " + args[2] + " again within " + (armTtlMillis() / 1000)
+                            + "s to confirm — after that the arm lapses and the run only re-arms. There is no third step.");
+                    return;
+                }
+                executeArmed.remove(p.getUniqueId());
+                executeArmedAt.remove(p.getUniqueId());
                 ok(p, manager.executeCustody(args[2], p));
             }
             default -> info(p, "Custody: assign <custody id> <facility id> · release <id> · pardon <id> · execute <id>");
@@ -605,20 +704,52 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
             double comm = manager.commutationQuote(cu);
             ok(p, "IN CUSTODY (" + cu.kind + ") — held by " + manager.nameOf(cu.holderFaction)
                     + " at " + (cu.facilityId.isEmpty() ? "in transit" : cu.facilityId) + ".");
+            // The release date rides the text readout too (full-audit fix
+            // FA-J10): the GUI custody item has always printed it; it is
+            // the single most actionable number a prisoner has.
+            info(p, cu.releaseAtMillis > 0
+                    ? " Release at: " + new java.text.SimpleDateFormat("yyyy-MM-dd").format(new java.util.Date(cu.releaseAtMillis)) + " (offline time counts, §J5)"
+                    : " No fixed release — POW / indefinite holding");
             info(p, " Leverage (§J6, shown not hidden): ransom value " + money(manager.ransomQuote(cu))
                     + " · time served " + String.format(Locale.US, "%.0f", servedFrac * 100) + "%"
                     + " · petition credibility " + String.format(Locale.US, "%.2f", credibility)
                     + " · commutation " + (comm >= 0 ? money(comm) : "not purchasable under this government"));
-            info(p, " Ways out: /justice escape <tunnel|walkout> · /justice bribe <amount> · /justice commute · /justice ransom"
+            info(p, " Ways out: /justice escape <tunnel|walkout|riot> · /justice bribe <amount> · /justice commute · /justice ransom"
                     + " · /justice petition <channel> <kind> [amount] [words…] · /justice oath swear [terms…]");
+            // Filed petitions + their answers (pre-deploy fix PD-2): the GUI
+            // Your Case panel has always printed them from petitionsFor; the
+            // text twin printed offenses/cases/custody only, so a text filer
+            // could file a petition but never learn its answer. Same manager
+            // data, same fields (kind → channel, words, status).
+            for (var pet : d.petitionsFor(cu.id)) {
+                info(p, " Petition " + pet.id + " — " + pet.kind + " → " + pet.channel
+                        + ", status " + pet.status
+                        + (pet.amount > 0 ? ", offers " + money(pet.amount) : "")
+                        + (pet.text.isEmpty() ? "" : " — " + pet.text));
+            }
         }
         if (!anything) ok(p, "Your record is clean — no offenses, no cases, no custody.");
     }
 
     private void petition(Player p, String[] args) {
+        // Respond is the HOLDER side's act, not the prisoner's (parity fix
+        // 1.1.2, audit V2): it must not pass the in-custody gate below.
+        // The GUI custody panel has always answered petitions; the text
+        // leg could only create them — its completer even carried a
+        // petitionIds() helper nothing referenced.
+        if (args.length >= 2 && args[1].equalsIgnoreCase("respond")) {
+            if (args.length < 4) { info(p, "Usage: /justice petition respond <petition id> <accept|refuse> — answer a petition filed on a prisoner (holder-side authority, §J6)"); return; }
+            String answer = args[3].toLowerCase(Locale.ROOT);
+            if (!answer.equals("accept") && !answer.equals("refuse") && !answer.equals("deny")) {
+                info(p, "Answer accept or refuse: /justice petition respond " + args[2] + " <accept|refuse>");
+                return;
+            }
+            ok(p, manager.respondPetition(args[2], p, answer.equals("accept")));
+            return;
+        }
         CustodyRec cu = ownCustody(p);
         if (cu == null) { err(p, "You are not in custody — petitions are a prisoner's instrument (§J6)."); return; }
-        if (args.length < 3) { info(p, "Usage: /justice petition <own|own-faction|captor|faith> <kind> [amount] [words…] — kinds: PAYMENT LABOR_PLEDGE INFO_OFFER PAROLE_OATH EXCHANGE RELEASE"); return; }
+        if (args.length < 3) { info(p, "Usage: /justice petition <own|own-faction|captor|faith> <kind> [amount] [words…] — kinds: PAYMENT LABOR_PLEDGE INFO_OFFER PAROLE_OATH EXCHANGE RELEASE · or answer one: /justice petition respond <id> <accept|refuse>"); return; }
         String channel = switch (args[1].toLowerCase(Locale.ROOT)) {
             case "own", "own-faction", "own_faction", "faction" -> "OWN_FACTION";
             case "captor" -> "CAPTOR";
@@ -656,7 +787,7 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
     // ------------------------------------------------------------ contracts & ledgers (§J13/§J5)
 
     private void contract(Player p, FactionsHook.FactionInfo f, String[] args) {
-        if (args.length < 2) { hub.openContracts(p); info(p, "Contract: sign <company> [perdiem] · inspect <id> · terminate <id>"); return; }
+        if (args.length < 2) { hub.openContracts(p); info(p, "Contract: sign <company> [perdiem] · inspect <id> · terminate <id> · list"); return; }
         switch (args[1].toLowerCase(Locale.ROOT)) {
             case "sign" -> {
                 if (!requireLeader(p, p, f)) return;
@@ -679,9 +810,32 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                 if (args.length < 3) { info(p, "Usage: /justice contract terminate <contract id>"); return; }
                 ok(p, manager.terminateContract(args[2], p));
             }
-            case "list" -> hub.openContracts(p);
+            case "list" -> contractList(p, f);
             default -> info(p, "Contract: sign <company> [perdiem] · inspect <id> · terminate <id> · list");
         }
+    }
+
+    /**
+     * The contract list's text readout (full-audit fix FA-J1): the same
+     * records and fields the Contracts panel prints — id, company,
+     * per-diem, status, since-day, deaths/escapes and the corrections
+     * bid factor. The text leg previously opened the GUI and printed
+     * nothing, so a text-only leader learned a contract's id only from
+     * tab completion, with no terms attached.
+     */
+    private void contractList(Player p, FactionsHook.FactionInfo f) {
+        hub.openContracts(p);
+        if (!requireFaction(p, f)) return;
+        boolean any = false;
+        for (var ct : manager.data().contracts) {
+            if (!f.id().equals(ct.factionId)) continue;
+            any = true;
+            double penalty = JusticeMath.correctionsBidPenalty(ct.deaths, ct.escapes);
+            info(p, ct.id + " — " + ct.companyName + ", per-diem " + money(ct.perDiem) + "/prisoner/day, " + ct.status
+                    + ", since day " + ct.sinceDay + ", deaths " + ct.deaths + ", escapes " + ct.escapes
+                    + ", corrections bid factor " + String.format(Locale.US, "%.2f", penalty) + " (§J13)");
+        }
+        if (!any) info(p, "No private-prison contracts stand for " + f.name() + ".");
     }
 
     private void ledger(Player p, FactionsHook.FactionInfo f) {
@@ -704,15 +858,15 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
     private void help(Player p) {
         p.sendMessage("§6[Justice] Law, courts and prisons — everything also lives in the /justice GUI (INTERFACE LAW).");
         p.sendMessage("§e/justice §7— hub · §e/justice law §7— your faction's code (§J2)");
-        p.sendMessage("§e/justice law enable|disable <offense> §7· §e/justice law severity <offense> <band> §7· §e/justice law banprison <on|off>");
+        p.sendMessage("§e/justice law enable|disable <offense> §7· §e/justice law severity <offense> <band> §7· §e/justice law banprison <on|off> §7· §e/justice law combat <ENABLED|RESTRICTED|DISABLED> §7· §e/justice law combatforbid <on|off>");
         p.sendMessage("§e/justice report <player|npc:name> <offense> [witnesses] §7· §e/justice offenses §7· §e/justice warrant <id> §7· §e/justice arrest <id> §7· §e/justice bounty");
         p.sendMessage("§e/justice docket §7· §e/justice plea <case> <guilty|not-guilty|no-contest> §7· §e/justice vote <case> <convict|acquit> §7· §e/justice trial <case>");
-        p.sendMessage("§e/justice combat demand|confirm|champion|consent|withdraw|status|answer|refuse|vote|bond|bless|result §7(§J14) · §e/justice combat civil <player> §7· §e/justice combat post §7· §e/justice sentence <case> <kind> [fine] [days] [minutes] §7· §e/justice review <case> <uphold|reduce|void>");
-        p.sendMessage("§e/justice prison list §7· §e/justice facility designate|company <tier> §7· §e/justice facility close|audit <id> §7· §e/justice facility riot <id> <feed|concede|force>");
-        p.sendMessage("§e/justice custody assign <custody> <facility> §7· §e/justice custody release|pardon|execute <id> §7· §e/justice amnesty");
-        p.sendMessage("§e/justice case §7— your own record · §e/justice escape <tunnel|walkout> §7· §e/justice bribe <amount> §7· §e/justice commute §7· §e/justice ransom");
-        p.sendMessage("§e/justice petition <own|captor|faith> <kind> [amount] [words…] §7· §e/justice oath swear [terms…] §7· §e/justice oath break <subject>");
-        p.sendMessage("§e/justice contract sign <company> [perdiem] §7· §e/justice contract inspect|terminate <id> §7· §e/justice records <player> §7· §e/justice ledger");
+        p.sendMessage("§e/justice combat demand|accuser|confirm|champion|consent|withdraw|status|answer|refuse|vote|bond|bless|result §7(§J14) · §e/justice combat civil <player> §7· §e/justice combat civilresult <bout> <winner> §7· §e/justice combatresult <case> <win|lose> §7· §e/justice combat post §7· §e/justice sentence <case> <kind> [fine] [days] [minutes] §7· §e/justice review <case> <uphold|reduce|void>");
+        p.sendMessage("§e/justice prison list §7· §e/justice facility designate|company <tier> §7· §e/justice facility detail|close|audit <id> §7· §e/justice facility riot <id> <feed|concede|force>");
+        p.sendMessage("§e/justice custody assign <custody> <facility> §7· §e/justice custody release|pardon <id> §7· §e/justice custody execute <id> §7(run twice — the first arms it) · §e/justice amnesty");
+        p.sendMessage("§e/justice case §7— your own record (incl. your filed petitions + their answers) · §e/justice escape <tunnel|walkout|riot> §7· §e/justice bribe <amount> §7· §e/justice commute §7· §e/justice ransom");
+        p.sendMessage("§e/justice petition <own|captor|faith> <kind> [amount] [words…] §7· §e/justice petition respond <id> <accept|refuse> §7· §e/justice oath swear [terms…] §7· §e/justice oath break <subject>");
+        p.sendMessage("§e/justice contract sign <company> [perdiem] §7· §e/justice contract inspect|terminate <id> §7· §e/justice contract list §7· §e/justice records <player> §7· §e/justice ledger");
     }
 
     // ------------------------------------------------------------ admin (argutusjustice.admin / console)
@@ -781,11 +935,40 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
 
     private List<String> offenseIds(String prefix) { return filter(new ArrayList<>(LawMath.OFFENSES), prefix); }
 
-    private List<String> offenseRecIds(Player p, String prefix) {
+    /**
+     * Warrant completion (full-audit fix FA-J5): the own-jurisdiction
+     * records a warrant may still issue on, scoped by the same predicate
+     * the manager enforces ({@link JusticeMath#warrantActionable} — OPEN
+     * and WARRANT records only). The completion previously offered every
+     * own-faction record, including DOCKETED and CLOSED ones the manager
+     * now refuses. Jurisdiction scoping unchanged (the manager's warrant
+     * rule is jurisdiction-only, PD-1).
+     */
+    private List<String> warrantRecIds(Player p, String prefix) {
         List<String> ids = new ArrayList<>();
         var f = p == null ? null : factionOf(p);
         var list = f != null ? manager.data().offensesOf(f.id()) : manager.data().offenses;
-        for (OffenseRec o : list) ids.add(o.id);
+        for (OffenseRec o : list) if (JusticeMath.warrantActionable(o.status)) ids.add(o.id);
+        return filter(ids, prefix);
+    }
+
+    /**
+     * Arrest completion (pre-deploy fix PD-1): the ids THIS caller could
+     * lawfully arrest on — every WARRANT record server-wide (the §J3 bounty
+     * rule pays any deliverer) plus the caller's own jurisdiction's open
+     * records when they hold authority there. Scoped by the same predicate
+     * the manager enforces ({@link JusticeMath#arrestActionable}); the
+     * warrant subcommand keeps its own-faction scoping above, because the
+     * manager's warrant rule is jurisdiction-only.
+     */
+    private List<String> arrestRecIds(Player p, String prefix) {
+        List<String> ids = new ArrayList<>();
+        var f = p == null ? null : factionOf(p);
+        boolean authority = f != null && manager.isAuthority(f, p.getUniqueId());
+        for (OffenseRec o : manager.data().offenses) {
+            boolean jurisdiction = authority && f != null && o.faction != null && o.faction.equals(f.id());
+            if (JusticeMath.arrestActionable(o.status, jurisdiction)) ids.add(o.id);
+        }
         return filter(ids, prefix);
     }
 
@@ -794,6 +977,28 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
         var f = p == null ? null : factionOf(p);
         var list = f != null ? manager.data().casesOf(f.id()) : manager.data().cases;
         for (CaseRec c : list) ids.add(c.id);
+        // Accused-side reach (full-audit fix FA-J9): the GUI reaches a case
+        // where the caller is the ACCUSED in a foreign jurisdiction — Your
+        // Case lists the caller's own cases server-wide and the case panel
+        // renders plea / combat buttons there — and /justice case prints
+        // those ids, so the acts work typed. Completion now offers them too.
+        if (p != null) {
+            String key = p.getUniqueId().toString();
+            for (CaseRec c : manager.data().cases)
+                if (key.equals(c.accusedKey) && !ids.contains(c.id)) ids.add(c.id);
+        }
+        return filter(ids, prefix);
+    }
+
+    /**
+     * Combat status/consent completion (full-audit fix FA-J9): both
+     * parsers accept a case id OR a bout id — consentToCombat and
+     * combatStatusLines resolve either — so completion offers both
+     * sets, not case ids only.
+     */
+    private List<String> caseAndBoutIds(Player p, String prefix) {
+        List<String> ids = new ArrayList<>(caseIds(p, ""));
+        for (var b : manager.data().bouts) if (!ids.contains(b.id)) ids.add(b.id);
         return filter(ids, prefix);
     }
 
@@ -829,15 +1034,19 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
         if (args.length == 2) {
             return switch (sub) {
                 case "law" -> filter(List.of("list", "enable", "disable", "severity", "banprison", "combat", "combatforbid"), args[1]);
-                case "warrant", "arrest" -> offenseRecIds(p, args[1]);
+                // warrant stays jurisdiction-scoped and is now also
+                // status-scoped (FA-J5); arrest completes the caller's
+                // actionable set incl. foreign warrants (PD-1).
+                case "warrant" -> warrantRecIds(p, args[1]);
+                case "arrest" -> arrestRecIds(p, args[1]);
                 case "combat" -> filter(List.of("demand", "accuser", "confirm", "champion", "consent", "withdraw", "status",
                         "answer", "refuse", "vote", "bond", "bless", "result", "post", "civil", "civilresult"), args[1]);
                 case "plea", "vote", "trial", "combatresult", "sentence", "review" -> caseIds(p, args[1]);
                 case "prison" -> filter(List.of("list"), args[1]);
-                case "facility" -> filter(List.of("designate", "company", "close", "audit", "riot"), args[1]);
+                case "facility" -> filter(List.of("designate", "company", "detail", "close", "audit", "riot"), args[1]);
                 case "custody" -> filter(List.of("assign", "release", "pardon", "execute"), args[1]);
-                case "escape" -> filter(List.of("tunnel", "walkout"), args[1]);
-                case "petition" -> filter(List.of("own", "captor", "faith"), args[1]);
+                case "escape" -> filter(List.of("tunnel", "walkout", "riot"), args[1]);
+                case "petition" -> filter(List.of("own", "captor", "faith", "respond"), args[1]);
                 case "oath" -> filter(List.of("swear", "break"), args[1]);
                 case "contract" -> filter(List.of("sign", "inspect", "terminate", "list"), args[1]);
                 case "records" -> {
@@ -869,6 +1078,8 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                         for (var b : manager.data().bouts) if ("CIVIL".equals(b.kind)) ids.add(b.id);
                         yield filter(ids, args[2]);
                     }
+                    // status/consent take a bout id as well as a case id (FA-J9).
+                    if (cop.equals("status") || cop.equals("consent")) yield caseAndBoutIds(p, args[2]);
                     yield caseIds(p, args[2]);
                 }
                 case "law" -> {
@@ -886,7 +1097,7 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                 case "review" -> filter(List.of("uphold", "reduce", "void"), args[2]);
                 case "facility" -> {
                     if (args[1].equalsIgnoreCase("designate") || args[1].equalsIgnoreCase("company")) yield filter(TIERS, args[2]);
-                    if (args[1].equalsIgnoreCase("close") || args[1].equalsIgnoreCase("audit")
+                    if (args[1].equalsIgnoreCase("detail") || args[1].equalsIgnoreCase("close") || args[1].equalsIgnoreCase("audit")
                             || args[1].equalsIgnoreCase("riot")) yield facilityIds(args[2]);
                     yield List.of();
                 }
@@ -895,7 +1106,20 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                             || args[1].equalsIgnoreCase("pardon") || args[1].equalsIgnoreCase("execute")) yield custodyIds(args[2]);
                     yield List.of();
                 }
-                case "petition" -> filter(PETITION_KINDS, args[2]);
+                case "petition" -> {
+                    // "respond" wires the long-dead petitionIds() helper (V2).
+                    if (args[1].equalsIgnoreCase("respond")) yield petitionIds(args[2]);
+                    yield filter(PETITION_KINDS, args[2]);
+                }
+                case "oath" -> {
+                    // V14: oath break's subject position completed nothing.
+                    if (args[1].equalsIgnoreCase("break")) {
+                        List<String> keys = new ArrayList<>();
+                        for (var o : manager.data().oaths) if (!o.broken) keys.add(o.subjectKey);
+                        yield filter(keys, args[2]);
+                    }
+                    yield List.of();
+                }
                 case "contract" -> {
                     if (args[1].equalsIgnoreCase("inspect") || args[1].equalsIgnoreCase("terminate")) yield contractIds(args[2]);
                     yield List.of();
@@ -913,8 +1137,7 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
                     }
                     case "result" -> filter(List.of("win", "lose", "draw", "accused-no-show", "court-no-show"), args[3]);
                     case "vote" -> filter(List.of("yes", "no"), args[3]);
-                    case "refuse" -> filter(List.of("INELIGIBLE_BAND", "SERIAL_DEMAND", "FORBIDDING_FAITH", "ASSEMBLY_VOTE",
-                            "CONSENT_LIMB_FAILED", "ARTICLE_BANNED", "CONSTITUTION"), args[3]);
+                    case "refuse" -> filter(CombatMath.LAWFUL_REFUSAL_GROUNDS, args[3]);
                     case "civilresult" -> {
                         var b = manager.data().boutById(args[2]);
                         yield b == null ? List.of() : filter(List.of(b.accuserName, b.accusedName), args[3]);
@@ -925,6 +1148,7 @@ public final class JusticeCommand implements CommandExecutor, TabCompleter {
             if (sub.equals("law") && args[1].equalsIgnoreCase("severity")) return filter(SEVERITIES, args[3]);
             if (sub.equals("facility") && args[1].equalsIgnoreCase("riot")) return filter(List.of("feed", "concede", "force"), args[3]);
             if (sub.equals("custody") && args[1].equalsIgnoreCase("assign")) return facilityIds(args[3]);
+            if (sub.equals("petition") && args[1].equalsIgnoreCase("respond")) return filter(List.of("accept", "refuse"), args[3]);
         }
         return List.of();
     }

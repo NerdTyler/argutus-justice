@@ -21,6 +21,35 @@ public final class JusticeMath {
         return Math.round(Math.min(100, w + t + g) * 10.0) / 10.0;
     }
 
+    // ------------------------------------------------------------ GUI pagination (INTERFACE LAW)
+
+    /**
+     * Panel pagination (parity fix 1.1.2, audit V13): the GUI lists
+     * and their text twins read the SAME uncapped collections; a
+     * panel shows one page of it, never a silent truncation. These
+     * three functions are the single paging arithmetic every capped
+     * panel uses — page counts, clamping a stored page into range,
+     * and the [from, to) window of a page.
+     */
+    public static int pageCount(int total, int pageSize) {
+        if (pageSize <= 0) return 1;
+        return Math.max(1, (Math.max(0, total) + pageSize - 1) / pageSize);
+    }
+
+    public static int clampPage(int page, int total, int pageSize) {
+        return Math.max(0, Math.min(page, pageCount(total, pageSize) - 1));
+    }
+
+    /** Start index (inclusive) of a page within a collection of the given size. */
+    public static int pageFrom(int page, int total, int pageSize) {
+        return Math.min(clampPage(page, total, pageSize) * Math.max(1, pageSize), Math.max(0, total));
+    }
+
+    /** End index (exclusive) of a page within a collection of the given size. */
+    public static int pageTo(int page, int total, int pageSize) {
+        return Math.min(pageFrom(page, total, pageSize) + Math.max(1, pageSize), Math.max(0, total));
+    }
+
     /** Physical traces decay: freshness halves every config half-life of hours. */
     public static double traceFreshness(double ageHours, double halfLifeHours) {
         if (halfLifeHours <= 0) return 0;
@@ -155,6 +184,58 @@ public final class JusticeMath {
     /** Bounty hunters: delivering the wanted ALIVE pays full; dead pays half and raises questions. */
     public static double bountyPayout(double bounty, boolean deliveredAlive) {
         return deliveredAlive ? bounty : Math.round(bounty * 0.5 * 100.0) / 100.0;
+    }
+
+    /**
+     * §J3 arrest reach — the manager's single arrest rule, stated purely so
+     * both legs' DISCOVERY surfaces can mirror it (pre-deploy fix PD-1): a
+     * record is arrest-actionable for a caller when a WARRANT stands on it
+     * (anyone may deliver on it — the bounty rule), or the caller holds
+     * authority in the record's jurisdiction (arrest on their own ground
+     * without a warrant). Records already DOCKETED or CLOSED are terminal
+     * for arrest whoever asks. The manager enforces this in arrest(); the
+     * text completion offers exactly the ids this predicate admits.
+     */
+    public static boolean arrestActionable(String status, boolean jurisdictionAuthority) {
+        if (status == null) return false;
+        if ("DOCKETED".equals(status) || "CLOSED".equals(status)) return false;
+        return "WARRANT".equals(status) || jurisdictionAuthority;
+    }
+
+    /**
+     * §J3 warrant reach — the manager's warrant rule, stated purely
+     * (full-audit fix FA-J5): a warrant may issue (or re-issue) only on a
+     * record still standing OPEN or WARRANT. A DOCKETED record is already
+     * before the court and a CLOSED one is spent — flipping either back to
+     * WARRANT would prosecute the same offense twice, so the manager
+     * refuses them exactly as arrest() always did. The text completion
+     * offers exactly the ids this predicate admits.
+     */
+    public static boolean warrantActionable(String status) {
+        return "OPEN".equals(status) || "WARRANT".equals(status);
+    }
+
+    /**
+     * §J4 plea window — the states in which a plea may be entered or
+     * changed (full-audit fix FA-J6): the case must still stand OPEN,
+     * AWAITING_HUMAN or COMBAT_PENDING — the exact set the GUI renders
+     * plea buttons in. Once a case is tried, machine-sentenced, under
+     * review, dismissed or decided, the plea is history and the manager
+     * refuses on both legs.
+     */
+    public static boolean pleaActionable(String state) {
+        return "OPEN".equals(state) || "AWAITING_HUMAN".equals(state) || "COMBAT_PENDING".equals(state);
+    }
+
+    /**
+     * §J4 jury-vote window (full-audit fix FA-J7): a Republic juror's
+     * vote counts only while the case stands in the same open window
+     * the GUI renders vote buttons in ({@link #pleaActionable}) — a
+     * vote recorded after the verdict would land in the tally of a
+     * decided case, so the manager refuses it.
+     */
+    public static boolean juryVoteActionable(String state) {
+        return pleaActionable(state);
     }
 
     /** Ex post facto is an infamy input everywhere: law changes never apply retroactively. */

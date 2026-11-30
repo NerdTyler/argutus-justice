@@ -10,6 +10,7 @@ import com.argutus.justice.hook.RetryableHook;
 import com.argutus.justice.hook.VaultHook;
 import com.argutus.justice.logic.CombatMath;
 import com.argutus.justice.logic.DayMath;
+import com.argutus.justice.logic.FlowMath;
 import com.argutus.justice.logic.JusticeMath;
 import com.argutus.justice.logic.LawMath;
 import com.argutus.justice.logic.PrisonMath;
@@ -321,9 +322,32 @@ public final class JusticeManager {
         };
     }
 
+    /** HELD records of one facility, one pass over the custody list (1.1.9: was a two-pass build via custodyInFacility). */
     private List<CustodyRec> heldIn(String facilityId) {
         List<CustodyRec> out = new ArrayList<>();
-        for (CustodyRec c : data.custodyInFacility(facilityId)) if ("HELD".equals(c.status)) out.add(c);
+        if (facilityId == null) return out;
+        for (CustodyRec c : data.custody) if (facilityId.equals(c.facilityId) && "HELD".equals(c.status)) out.add(c);
+        return out;
+    }
+
+    /**
+     * HELD records grouped by facility id, one pass (1.1.9). The
+     * daily facility and contract passes take their per-facility
+     * lists from this snapshot instead of rescanning the custody
+     * list once per facility. Snapshot safety: each custody record
+     * belongs to exactly one facility, and neither pass reassigns a
+     * record's facilityId or changes the HELD status of a record
+     * outside the facility currently being processed — so every
+     * facility's snapshot list equals what heldIn(facilityId) would
+     * return at the moment that facility is processed. (The custody
+     * pass is deliberately NOT snapshotted: releases there change
+     * the HELD count a later escape in the same facility must see,
+     * so processEscape keeps its live heldIn call.)
+     */
+    private Map<String, List<CustodyRec>> heldByFacility() {
+        Map<String, List<CustodyRec>> out = new LinkedHashMap<>();
+        for (CustodyRec c : data.custody)
+            if ("HELD".equals(c.status)) out.computeIfAbsent(c.facilityId, k -> new ArrayList<>()).add(c);
         return out;
     }
 
@@ -496,12 +520,20 @@ public final class JusticeManager {
         return line + ".";
     }
 
-    /** §J13: the Republic's ban article on private imprisonment (Collective bans outright in the math). */
-    public String setPrivatePrisonBan(UUID factionId, boolean ban, String actorName) {
+    /**
+     * §J13: the Republic's ban article on private imprisonment
+     * (Collective bans outright in the math). LEADER-gated here in the
+     * manager (re-audit N2): the text leg always required leader, but
+     * the GUI lawban handler called this setter bare — the gate now
+     * lives with the act, so every caller inherits it.
+     */
+    public String setPrivatePrisonBan(UUID factionId, boolean ban, Player actor) {
+        if (!isLeader(factions.byId(factionId), actor.getUniqueId()))
+            return "Only the leader of " + nameOf(factionId) + " enacts or repeals a law article.";
         LawCodeRec code = lawCodeOf(factionId);
         code.privatePrisonBan = ban;
         code.lawPending = false;
-        String line = nameOf(factionId) + ": private-prison ban article " + (ban ? "ENACTED" : "REPEALED") + " by " + actorName;
+        String line = nameOf(factionId) + ": private-prison ban article " + (ban ? "ENACTED" : "REPEALED") + " by " + actor.getName();
         ledger(factionId, "LAW", line);
         annals(line + ".");
         save();
@@ -570,10 +602,29 @@ public final class JusticeManager {
         return o;
     }
 
-    /** Issue (or re-issue) a warrant on an offense record — refuses below the evidence threshold (§J3). */
-    public String issueWarrant(String offenseRecId, String actorName) {
+    /**
+     * Issue (or re-issue) a warrant on an offense record — refuses
+     * below the evidence threshold (§J3). The jurisdiction gate lives
+     * HERE (parity fix 1.1.2, audit V7): only an authority of the
+     * offense's OWN jurisdiction may issue on it. The GUI always
+     * enforced this by rendering; the manager checked nothing, so
+     * the text leg let an authority of any faction warrant any
+     * faction's records.
+     */
+    public String issueWarrant(String offenseRecId, Player actor) {
         OffenseRec o = data.offenseById(offenseRecId);
         if (o == null) return "No such offense record.";
+        if (!isAuthority(factions.byId(o.faction), actor.getUniqueId()))
+            return "Warrants on " + nameOf(o.faction) + "'s records are issued by " + nameOf(o.faction)
+                    + "'s own authorities — you hold no authority there.";
+        // Status guard (full-audit fix FA-J5): a DOCKETED record is already
+        // before the court and a CLOSED one is spent — neither flips back to
+        // WARRANT. arrest() always refused those states; the warrant leg
+        // checked nothing, so the text path could re-warrant a docketed
+        // offense the GUI's filtered lists never reach.
+        if (!JusticeMath.warrantActionable(o.status))
+            return "That offense is already " + o.status.toLowerCase(Locale.ROOT) + " — no warrant stands on it.";
+        String actorName = actor.getName();
         double ev = evidenceOf(o);
         double threshold = cfg("evidence.warrant-threshold", 50);
         if (!JusticeMath.warrantIssuable(ev, threshold))
@@ -704,7 +755,15 @@ public final class JusticeManager {
     public String enterPlea(String caseId, String plea, Player accused) {
         CaseRec c = data.caseById(caseId);
         if (c == null) return "No such case.";
-        if ("FINAL".equals(c.state) || "ACQUITTED".equals(c.state)) return "Case " + c.id + " is already decided.";
+        // Plea window (full-audit fix FA-J6): the manager admits a plea only
+        // in the states the GUI renders plea buttons in — OPEN, AWAITING_HUMAN,
+        // COMBAT_PENDING. The old refusal named only FINAL/ACQUITTED, so the
+        // text leg could enter or CHANGE a plea on tried, machine-sentenced,
+        // under-review and dismissed cases the GUI offers no plea on.
+        if (!JusticeMath.pleaActionable(c.state)) {
+            if ("FINAL".equals(c.state) || "ACQUITTED".equals(c.state)) return "Case " + c.id + " is already decided.";
+            return "Case " + c.id + " stands " + c.state + " — pleas are entered while a case is OPEN, AWAITING_HUMAN or COMBAT_PENDING (§J4).";
+        }
         boolean playerAccused = isPlayerKey(c.accusedKey);
         if (playerAccused) {
             if (!c.accusedKey.equals(accused.getUniqueId().toString()))
@@ -728,6 +787,12 @@ public final class JusticeManager {
     public String castJuryVote(String caseId, Player juror, boolean convict) {
         CaseRec c = data.caseById(caseId);
         if (c == null) return "No such case.";
+        // Case-state check (full-audit fix FA-J7): votes land only while the
+        // case stands in the GUI's open window — the manager checked
+        // government, membership and double-voting but never the state, so
+        // the text leg could record a vote on an already-decided case.
+        if (!JusticeMath.juryVoteActionable(c.state))
+            return "Case " + c.id + " stands " + c.state + " — the jury votes only while the case stands open (§J4).";
         if (!"republic".equals(norm(govOf(c.faction)))) return "Only a Republic empanels a jury.";
         FactionsHook.FactionInfo f = factions.byId(c.faction);
         if (!isMember(f, juror.getUniqueId())) return "Jurors are drawn from " + nameOf(c.faction) + "'s own members.";
@@ -740,22 +805,13 @@ public final class JusticeManager {
     }
 
     /**
-     * Trial by combat (§J4, generalized by §J14): the accused — and
-     * only the accused — may demand it. Since §J14 this is the
-     * chapter's demand path (lodgeCombatDemand): the §J4 Warband
-     * right is the EMBRACED row of the §J14.2 matrix, and the old
-     * Warband-only shortcut now routes through the full machinery —
-     * sealed sentence, informed wager, champions, consent.
-     */
-    public String demandCombat(String caseId, Player accused) {
-        return lodgeCombatDemand(caseId, accused);
-    }
-
-    /**
      * Resolve a demanded combat (§J4 shape kept for the hub's legacy
      * buttons): with a §J14 BoutRec on the case this routes into the
      * bout machinery (resolveCombatBout); the bare §J4 path below it
      * survives only for a COMBAT_PENDING case with no bout record.
+     * BOTH paths are authority-gated here in the manager (re-audit N1:
+     * the bare path checked nothing and the text leg called it open —
+     * any player could decide a no-bout case by command).
      */
     public String resolveCombat(String caseId, boolean accusedWon, Player reporter) {
         CaseRec c = data.caseById(caseId);
@@ -763,6 +819,8 @@ public final class JusticeManager {
         if (data.boutForCase(c.id) != null)
             return resolveCombatBout(caseId, accusedWon ? "ACCUSED_WIN" : "ACCUSED_LOSS", reporter);
         if (!"COMBAT_PENDING".equals(c.state)) return "Case " + c.id + " has no combat pending.";
+        if (!isAuthority(factions.byId(c.faction), reporter.getUniqueId()))
+            return "Only an authority of " + nameOf(c.faction) + " records the combat result.";
         if (JusticeMath.trialByCombatAcquits(accusedWon)) {
             c.verdict = "NOT_GUILTY";
             c.state = "ACQUITTED";
@@ -865,7 +923,9 @@ public final class JusticeManager {
 
     /**
      * Impose a sentence. Gates, in order: the judge's authority; the
-     * case must stand convicted (HUMAN_TRIED, or a guilty plea);
+     * case must not already be decided (FINAL — a human sentence has
+     * landed; {@link FlowMath#caseDecided}, 1.1.7 re-audit NEW-1);
+     * the case must stand convicted (HUMAN_TRIED, or a guilty plea);
      * {@link PrisonMath#sentenceAllowed} (a Republic JAIL/LABOR
      * sentence without a linked offense record REFUSES — no record,
      * no sentence); the constitution's imprisonment gate (Anarchist
@@ -879,6 +939,8 @@ public final class JusticeManager {
         if (c == null) return "No such case.";
         if (!isAuthority(factions.byId(c.faction), judge.getUniqueId()))
             return "Only an authority of " + nameOf(c.faction) + " may sentence.";
+        if (FlowMath.caseDecided(c.state))
+            return "Case " + c.id + " is already FINAL — a decided case cannot be sentenced again.";
         String k = up(kind);
         if (!"HUMAN_TRIED".equals(c.state) && !"GUILTY".equals(c.verdict))
             return "Case " + c.id + " does not stand convicted — hold the trial first.";
@@ -1298,6 +1360,14 @@ public final class JusticeManager {
     // ---------------------------------------------------------- the demand (§J14.3)
 
     /** The accused's demand — the primary right, and its logic is a wager. Routes the §J4 Warband right too. */
+    /**
+     * Trial by combat (§J4, generalized by §J14): the accused — and
+     * only the accused — may demand it. The §J4 Warband right is the
+     * EMBRACED row of the §J14.2 matrix; the demand routes through
+     * the full machinery — sealed sentence, informed wager,
+     * champions, consent. (The pre-§J14 one-line demandCombat
+     * shortcut was removed in 1.1.9: zero callers workspace-wide.)
+     */
     public String lodgeCombatDemand(String caseId, Player demander) { return lodgeDemand(caseId, demander, false); }
 
     /** The accuser's demand — honor classes only, Theocracy/Fascist/Junta/Warband only (§J14.3). */
@@ -1981,11 +2051,13 @@ public final class JusticeManager {
         ledger(f.id(), "COMBAT", partyA.getName() + " demands CIVIL COMBAT arbitration against " + partyB.getName()
                 + " (bout " + b.id + (b.dispute.isBlank() ? "" : ", re: " + b.dispute) + ") — parties fight personally; both must consent (R42).");
         notifyPlayer(b.accusedKey, partyA.getName() + " demands to settle a dispute by combat (binding arbitration, bout " + b.id
-                + "). Consent with /justice combat consent " + b.id + " — or refuse by silence; no consent, no bout.");
+                + "). Consent in the /justice GUI — Your Case → Civil Arbitration (or /justice combat consent " + b.id
+                + ") — or refuse by silence; no consent, no bout.");
         save();
         return "Civil combat demanded (bout " + b.id + ") against " + partyB.getName()
                 + ". Both parties fight PERSONALLY — no champions. It schedules only when " + partyB.getName()
-                + " consents: /justice combat consent " + b.id + ". The result is binding arbitration.";
+                + " consents — in the /justice GUI under Your Case → Civil Arbitration (or /justice combat consent " + b.id
+                + "). The result is binding arbitration.";
     }
 
     /** Record a civil bout's result: a party or a faction authority reports who won; the arbitration is binding. */
@@ -2277,6 +2349,26 @@ public final class JusticeManager {
     }
 
     /**
+     * The security/corrections company this actor heads, if any (§J13)
+     * — the single company-designate rule: designateCompanyFacility
+     * acts on it, and the hub renders its company-designate buttons
+     * only for an actor this returns non-null for (re-audit V12
+     * residual: the buttons rendered for any authority while the act
+     * itself requires the CEO).
+     */
+    public CompaniesHook.CompanyInfo correctionsCompanyOf(Player actor) {
+        if (companies.available()) for (CompaniesHook.CompanyInfo ci : companies.companies()) {
+            if (!actor.getUniqueId().equals(ci.ceo())) continue;
+            String ind = norm(ci.industry());
+            if (ind.contains("security") || ind.contains("corrections")) return ci;
+        }
+        return null;
+    }
+
+    /** True when the actor heads a security/corrections company (the §J13 company-designate rule). */
+    public boolean isCorrectionsCeo(Player actor) { return correctionsCompanyOf(actor) != null; }
+
+    /**
      * Designate a COMPANY facility (§J13): the actor must be the CEO
      * of a security/corrections company (found by scanning
      * CompaniesHook.companies() for ceo == actor — the hook exposes
@@ -2284,12 +2376,7 @@ public final class JusticeManager {
      * sentences.
      */
     public String designateCompanyFacility(Player actor, String tier) {
-        CompaniesHook.CompanyInfo company = null;
-        if (companies.available()) for (CompaniesHook.CompanyInfo ci : companies.companies()) {
-            if (!actor.getUniqueId().equals(ci.ceo())) continue;
-            String ind = norm(ci.industry());
-            if (ind.contains("security") || ind.contains("corrections")) { company = ci; break; }
-        }
+        CompaniesHook.CompanyInfo company = correctionsCompanyOf(actor);
         if (company == null) return "You are not the CEO of a security/corrections company — no company facility can be designated.";
         String t = up(tier);
         if (!t.equals("JAIL") && !t.equals("STOCKADE") && !t.equals("PRISON")) return "Tier must be JAIL, STOCKADE or PRISON.";
@@ -2306,10 +2393,20 @@ public final class JusticeManager {
                 + PrisonMath.capacity(tierOf(rec)) + ". The company HOLDs — it never sentences.";
     }
 
-    /** Close a facility — refused while it still holds prisoners. */
+    /**
+     * Close a facility — refused while it still holds prisoners.
+     * Authority gate (parity fix 1.1.2, audit V9): the same operating-
+     * faction authority {@link #auditFacility} and {@link #suppressRiot}
+     * require. The manager previously checked nothing at all, so the
+     * text leg let ANY player close ANY empty facility while the GUI
+     * presented closing as authority work.
+     */
     public String closeFacility(String facilityId, Player actor) {
         FacilityRec f = data.facilityById(facilityId);
         if (f == null) return "No such facility.";
+        UUID who = f.clientFaction != null ? f.clientFaction : f.ownerId;
+        if (who == null || !isAuthority(factions.byId(who), actor.getUniqueId()))
+            return "Only an authority of the operating faction may close facility " + f.id + ".";
         List<CustodyRec> held = heldIn(f.id);
         if (!held.isEmpty()) return "REFUSED: facility " + f.id + " still holds " + held.size() + " prisoner(s) — transfer or release them first.";
         f.status = "CLOSED";
@@ -2475,7 +2572,7 @@ public final class JusticeManager {
         if (!"HELD".equals(cu.status)) return "You are not held.";
         String m = norm(method);
         if (m.equals("bribe")) return "Bribery is not a project — offer the guard money directly (bribe action).";
-        if (!m.equals("tunnel") && !m.equals("walkout") && !m.equals("riot"))
+        if (!PrisonMath.isEscapeMethod(m))
             return "Escape methods: tunnel, walkout, riot (bribery is separate).";
         if (!cu.escapeMethod.isBlank()) return "An escape project is already running (" + cu.escapeMethod + ").";
         cu.escapeMethod = up(m);
@@ -2551,6 +2648,13 @@ public final class JusticeManager {
         UUID who = f.clientFaction != null ? f.clientFaction : f.ownerId;
         if (who == null || !isAuthority(factions.byId(who), actor.getUniqueId()))
             return "Only an authority of the operating faction may act on facility " + f.id + ".";
+        // The suppression floor (parity fix 1.1.2, audit V11): the GUI offered
+        // suppression only past the floor while text acted at any pressure —
+        // FORCE at 0% rolled prisoner deaths over no riot at all. One floor, here.
+        if (!PrisonMath.riotSuppressible(f.riotPressure))
+            return "There is no riot to suppress at facility " + f.id + " — pressure is at "
+                    + Math.round(f.riotPressure * 100) + "% (suppression acts above "
+                    + Math.round(PrisonMath.RIOT_SUPPRESSION_FLOOR * 100) + "%).";
         List<CustodyRec> held = heldIn(f.id);
         String m = up(mode);
         switch (m) {
@@ -2685,6 +2789,31 @@ public final class JusticeManager {
     }
 
     /**
+     * Who may answer a petition — the channel rule, stated once
+     * (full-audit fix FA-J8): CAPTOR petitions are answered by the
+     * holder's authority, OWN_FACTION by the subject's home authority,
+     * FAITH by any authority (holder, home, or the viewer's own).
+     * respondPetition enforces it at execution; the custody panel
+     * renders its accept/refuse buttons by this same predicate — the
+     * render previously keyed on holder-faction authority alone, so
+     * home-faction and faith-channel answerers the manager admits saw
+     * read-only rows (the PD-3 shape, one panel over).
+     */
+    public boolean mayAnswerPetition(PetitionRec p, Player viewer) {
+        if (p == null || viewer == null) return false;
+        CustodyRec cu = data.custodyById(p.custodyId);
+        if (cu == null) return false;
+        UUID origin = parseUuid(cu.originFaction);
+        return switch (p.channel) {
+            case "CAPTOR" -> isAuthority(factions.byId(cu.holderFaction), viewer.getUniqueId());
+            case "OWN_FACTION" -> origin != null && isAuthority(factions.byId(origin), viewer.getUniqueId());
+            default -> isAuthority(factions.byId(cu.holderFaction), viewer.getUniqueId())
+                    || (origin != null && isAuthority(factions.byId(origin), viewer.getUniqueId()))
+                    || isAuthority(factions.factionOf(viewer.getUniqueId()), viewer.getUniqueId());
+        };
+    }
+
+    /**
      * Answer a petition. Who may answer follows the channel: CAPTOR
      * petitions are answered by the holder's authority, OWN_FACTION
      * by the subject's home authority, FAITH by any authority.
@@ -2702,14 +2831,7 @@ public final class JusticeManager {
         CustodyRec cu = data.custodyById(p.custodyId);
         if (cu == null) return "The custody behind petition " + p.id + " is gone.";
         UUID origin = parseUuid(cu.originFaction);
-        boolean mayAnswer = switch (p.channel) {
-            case "CAPTOR" -> isAuthority(factions.byId(cu.holderFaction), responder.getUniqueId());
-            case "OWN_FACTION" -> origin != null && isAuthority(factions.byId(origin), responder.getUniqueId());
-            default -> isAuthority(factions.byId(cu.holderFaction), responder.getUniqueId())
-                    || (origin != null && isAuthority(factions.byId(origin), responder.getUniqueId()))
-                    || isAuthority(factions.factionOf(responder.getUniqueId()), responder.getUniqueId());
-        };
-        if (!mayAnswer) return "You hold no authority that may answer a " + p.channel + " petition.";
+        if (!mayAnswerPetition(p, responder)) return "You hold no authority that may answer a " + p.channel + " petition.";
         if (!accept) {
             p.status = "REFUSED";
             ledger(cu.holderFaction, "PETITION", "Petition " + p.id + " (" + p.kind + " for " + cu.subjectName + ") REFUSED by " + responder.getName() + ".");
@@ -2789,11 +2911,26 @@ public final class JusticeManager {
         return "Oath sworn. You walk — under terms, until day " + o.expiresDay + ". Breaking it is ledgered dishonor, everywhere, forever.";
     }
 
-    /** Record an oath-break (§J6): ledgered dishonor — infamy-lite, and every future petition is discounted. */
+    /**
+     * Record an oath-break (§J6): ledgered dishonor — infamy-lite, and
+     * every future petition is discounted. AUTHORITY GATE (1.1.8,
+     * shipped-code audit NEW-1): the oath was sworn TO its captor
+     * faction, so only an authority of THAT faction — the counterparty
+     * whose officers witness the sworn terms, the same holder-side
+     * authority that gates custody acts on the record the oath came
+     * from — may ledger its breaking ({@link PrisonMath#oathBreakRecordable}).
+     * Pre-1.1.8 any player could brand any oath-holder from either leg.
+     */
     public String recordOathBreak(String subjectKey, Player actor) {
         OathRec o = data.oathOf(subjectKey);
-        if (o == null) return "No oath on record for that subject.";
-        if (o.broken) return o.subjectName + "'s oath is already recorded broken.";
+        boolean captorAuthority = o != null
+                && isAuthority(factions.byId(o.captorFaction), actor.getUniqueId());
+        if (!PrisonMath.oathBreakRecordable(o != null, o != null && o.broken, captorAuthority)) {
+            if (o == null) return "No oath on record for that subject.";
+            if (o.broken) return o.subjectName + "'s oath is already recorded broken.";
+            return "Only an authority of " + nameOf(o.captorFaction)
+                    + " — the faction this oath was sworn to — may record its breaking (§J6).";
+        }
         o.broken = true;
         int breaks = data.oathBreaks.merge(subjectKey, 1, Integer::sum);
         String line = o.subjectName + " BREAKS their parole oath to " + nameOf(o.captorFaction)
@@ -3082,13 +3219,20 @@ public final class JusticeManager {
     /** Returns {holdsImported, crimesImported}. */
     private int[] importNpcsRecords() {
         int holds = 0, crimes = 0;
+        // 1.1.9: dedupe membership is judged against a HashSet snapshot
+        // of data.importedKeys — the persisted list grows forever and
+        // List.contains made every daily import O(records × keys).
+        // The list stays the persisted form (append-only, order kept);
+        // the set mirrors every add below, so a key minted earlier in
+        // this same import is skipped exactly as the list check did.
+        java.util.Set<String> imported = new java.util.HashSet<>(data.importedKeys);
         if (npcs.available()) {
             // Existing holds migrate (§J1): Justice supersedes NPCs' minimal stockade record.
             try {
                 for (Map.Entry<String, Map<String, Object>> e : npcs.prisonerHolds().entrySet()) {
                     String npcId = e.getKey();
                     String dedupe = "hold:" + npcId;
-                    if (data.importedKeys.contains(dedupe)) continue;
+                    if (imported.contains(dedupe)) continue;
                     Map<String, Object> h = e.getValue();
                     if (h == null) continue;
                     UUID holder = parseUuid(String.valueOf(h.get("holder")));
@@ -3114,6 +3258,7 @@ public final class JusticeManager {
                         cu.termEndDay = capturedDay + jd.longValue();
                     data.custody.add(cu);
                     data.importedKeys.add(dedupe);
+                    imported.add(dedupe);
                     holds++;
                 }
             } catch (Exception ex) {
@@ -3123,7 +3268,7 @@ public final class JusticeManager {
             try {
                 for (String line : npcs.crimeLog()) {
                     String dedupe = "crimelog:" + line;
-                    if (data.importedKeys.contains(dedupe)) continue;
+                    if (imported.contains(dedupe)) continue;
                     String[] parts = line.split("\\|", -1);
                     if (parts.length < 6 || !"caught".equalsIgnoreCase(parts[1].trim())) continue;
                     String offenseId = switch (parts[0].trim().toUpperCase(Locale.ROOT)) {
@@ -3145,6 +3290,7 @@ public final class JusticeManager {
                     o.status = "OPEN";
                     data.offenses.add(o);
                     data.importedKeys.add(dedupe);
+                    imported.add(dedupe);
                     crimes++;
                 }
             } catch (Exception ex) {
@@ -3414,9 +3560,10 @@ public final class JusticeManager {
     /** Facility operation (§J13): feeding, riot pressure, staffing auto-fill, alertness decay, scheduled audits. */
     private void dailyFacilities() {
         long today = today();
+        Map<String, List<CustodyRec>> heldByFacility = heldByFacility();
         for (FacilityRec f : data.facilities) {
             if (!"ACTIVE".equals(f.status)) continue;
-            List<CustodyRec> held = heldIn(f.id);
+            List<CustodyRec> held = heldByFacility.getOrDefault(f.id, List.of());
             int heldN = held.size();
             PrisonMath.Facility tier = tierOf(f);
             UUID operator = f.clientFaction != null ? f.clientFaction : f.ownerId;
@@ -3516,6 +3663,7 @@ public final class JusticeManager {
     /** Private contracts (§J13): per-diem billing escrowed daily, scheduled inspections reading the ledgers. */
     private void dailyContracts() {
         long today = today();
+        Map<String, List<CustodyRec>> heldByFacility = heldByFacility();
         for (ContractRec ct : data.contracts) {
             if (!"ACTIVE".equals(ct.status) && !"CURE".equals(ct.status)) continue;
             int held = 0;
@@ -3523,7 +3671,7 @@ public final class JusticeManager {
             for (FacilityRec fac : data.facilities) {
                 if (!"COMPANY".equals(fac.operatorKind) || !ct.companyId.equals(fac.ownerId)) continue;
                 if (ct.factionId != null && !ct.factionId.equals(fac.clientFaction)) continue;
-                held += heldIn(fac.id).size();
+                held += heldByFacility.getOrDefault(fac.id, List.of()).size();
                 deaths += fac.deathsInCustody;
                 escapes += fac.escapes;
             }

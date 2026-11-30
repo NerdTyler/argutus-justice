@@ -158,6 +158,21 @@ public final class JusticeData {
         return out;
     }
 
+    /**
+     * Every custody record grouped by its facility id, in ONE pass
+     * (1.1.9): the daily facility/contract passes and the prison
+     * panels used to rescan the whole custody list once per facility
+     * via {@link #custodyInFacility} — O(facilities × custody). Group
+     * order inside each bucket is custody-list order, exactly as
+     * custodyInFacility returns it; records with a null facility id
+     * sit under the null key, where no facility lookup ever reads.
+     */
+    public Map<String, List<CustodyRec>> custodyByFacility() {
+        Map<String, List<CustodyRec>> out = new LinkedHashMap<>();
+        for (CustodyRec r : custody) out.computeIfAbsent(r.facilityId, k -> new ArrayList<>()).add(r);
+        return out;
+    }
+
     public List<CustodyRec> custodyHeldBy(UUID factionId) {
         List<CustodyRec> out = new ArrayList<>();
         if (factionId == null) return out;

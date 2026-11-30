@@ -7,8 +7,9 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 
 /**
- * Audit sweep 1.1.1 (MED-14) — the Justice day boundary, pure and
- * tested. Before 1.1.1, JusticeManager.today() was a UTC epoch-day
+ * The Justice day boundary (SPEC §J13: the daily cycle and every
+ * term/expiry it rolls), pure and tested. Audit sweep 1.1.1
+ * (MED-14): before 1.1.1, JusticeManager.today() was a UTC epoch-day
  * (currentTimeMillis / 86_400_000) while the daily cycle triggers at
  * America/Detroit 04:00 — so term days, probation and expiry rolled at
  * 19:00–20:00 Detroit instead of at the 04:00 reset. The day is now

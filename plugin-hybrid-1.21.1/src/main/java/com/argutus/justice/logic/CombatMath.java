@@ -266,13 +266,18 @@ public final class CombatMath {
      * is an UNLAWFUL REFUSAL. There is NO sedition ground (R43 struck
      * it): a Fascist tribunal answers a capital sedition demand like
      * any other, on §J14.6's commutation terms.
+     *
+     * This list is the SINGLE source for every surface (INTERFACE
+     * LAW): the GUI refusal buttons, the text tab-completion and the
+     * refusal usage line all read it, so no leg can offer a narrower
+     * set than the law recognises (parity fix 1.1.2, audit V6).
      */
+    public static final java.util.List<String> LAWFUL_REFUSAL_GROUNDS = java.util.List.of(
+            "INELIGIBLE_BAND", "INELIGIBLE_CLASS", "SERIAL_DEMAND", "FORBIDDING_FAITH",
+            "ASSEMBLY_VOTE", "CONSENT_LIMB_FAILED", "ARTICLE_BANNED", "CONSTITUTION");
+
     public static boolean refusalLawful(String grounds) {
-        return switch (up(grounds)) {
-            case "INELIGIBLE_BAND", "INELIGIBLE_CLASS", "SERIAL_DEMAND", "FORBIDDING_FAITH",
-                 "ASSEMBLY_VOTE", "CONSENT_LIMB_FAILED", "ARTICLE_BANNED", "CONSTITUTION" -> true;
-            default -> false;
-        };
+        return LAWFUL_REFUSAL_GROUNDS.contains(up(grounds));
     }
 
     /** Unlawful refusal costs legitimacy through the Crown ledger — DOUBLED for Fascist codes (§J14.7). */

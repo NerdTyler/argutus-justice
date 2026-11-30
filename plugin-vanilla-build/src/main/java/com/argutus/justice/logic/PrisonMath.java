@@ -1,8 +1,9 @@
 package com.argutus.justice.logic;
 
 /**
- * Prison system math (SPEC §28.4 addendum — jails & prisons, Tyler
- * 2026-11-27). One holding system, three facility tiers. Pure logic:
+ * Prison system math (SPEC §J6 — custody, facilities, escapes;
+ * §J13 — the daily prison loop; originally the §28.4 addendum,
+ * Tyler 2026-11-27). One holding system, three facility tiers. Pure logic:
  * capacities, staffing security, escape projects, sentencing gates,
  * commutation, bribery, ransom value, riot pressure, term accrual.
  *
@@ -191,6 +192,35 @@ public final class PrisonMath {
         return pressure >= 0.6 && roll < (pressure - 0.5) * 0.5;
     }
 
+    /**
+     * The suppression floor (INTERFACE LAW single source, parity fix
+     * 1.1.2, audit V11): suppression (FEED / CONCEDE / FORCE) may act
+     * only while pressure is ABOVE this floor. The GUI rendered its
+     * buttons only past 0.3 while the manager and the text command
+     * acted at any pressure — FORCE at 0% rolled prisoner deaths over
+     * no riot at all. Both legs now read this one predicate.
+     */
+    public static final double RIOT_SUPPRESSION_FLOOR = 0.3;
+
+    public static boolean riotSuppressible(double pressure) {
+        return pressure > RIOT_SUPPRESSION_FLOOR;
+    }
+
+    // ------------------------------------------------------------ escapes
+
+    /**
+     * The escape methods the law recognises (INTERFACE LAW single
+     * source, parity fix 1.1.2, audit V5): the manager's validation,
+     * the GUI buttons and the text completion/help all read this
+     * list. RIOT was long accepted by the manager while neither
+     * documented surface admitted it existed.
+     */
+    public static final java.util.List<String> ESCAPE_METHODS = java.util.List.of("TUNNEL", "WALKOUT", "RIOT");
+
+    public static boolean isEscapeMethod(String method) {
+        return method != null && ESCAPE_METHODS.contains(method.trim().toUpperCase(java.util.Locale.ROOT));
+    }
+
     // ------------------------------------------------------------ parole oaths
 
     /** Oath-breaking is ledgered dishonor: infamy-lite plus a server-wide petition discount. */
@@ -198,5 +228,20 @@ public final class PrisonMath {
 
     public static double petitionCredibility(int oathBreaks) {
         return Math.max(0.25, 1.0 - oathBreaks * 0.25);
+    }
+
+    /**
+     * Who may record an oath-break (1.1.8, shipped-code audit NEW-1):
+     * a parole oath is sworn TO its captor faction — a bilateral
+     * instrument whose breach wrongs the counterparty — so the break
+     * may be ledgered only by an authority OF THE CAPTOR FACTION (the
+     * plugin's {@code isAuthority}: leader, or officer rank >= 2),
+     * the officers who hold the prisoner and witness the terms. The
+     * oath must exist and not already stand broken. Pre-1.1.8 the
+     * manager recorded any player's attestation against any subject.
+     */
+    public static boolean oathBreakRecordable(boolean oathExists, boolean alreadyBroken,
+                                              boolean actorIsCaptorAuthority) {
+        return oathExists && !alreadyBroken && actorIsCaptorAuthority;
     }
 }
