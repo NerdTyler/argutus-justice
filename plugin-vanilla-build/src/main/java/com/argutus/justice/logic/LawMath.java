@@ -26,16 +26,40 @@ public final class LawMath {
     /**
      * Every offense id in the world, in catalogue order: the §J2 base
      * list drawn from the world (theft through bribery), the arrest /
-     * escape interlocks, then the three government-gated STATUS
+     * escape interlocks, the two §J16 Sorcery articles (§J18:
+     * forbidden-working, harboring-corrupted-church — plain articles,
+     * no government gate), then the three government-gated STATUS
      * offenses (heresy, apostasy, sedition) last.
      */
     public static final List<String> OFFENSES = List.of(
             "theft", "assault", "murder-of-civilian", "trespass", "smuggling",
             "toll-evasion", "tax-evasion", "vandalism", "desertion", "oath-breaking",
             "bribery", "resisting-arrest", "prison-break-assist",
+            "forbidden-working", "harboring-corrupted-church",
             "heresy", "apostasy", "sedition");
 
-    /** Display label for an offense id ("murder-of-civilian" -> "Murder of Civilian"). */
+    /**
+     * §J18: may this id be enacted through the §J2 law-code flow
+     * (JusticeManager.setArticle)? True for every catalogue id in
+     * {@link #OFFENSES}, and for a family-specific Forbidden Working
+     * article — "forbidden-working:" + a spell family, the exact
+     * shape {@link LawRead#FORBIDDEN_FAMILY_PREFIX} reads. The family
+     * is an open set (Sorcery's SpellBook names them), so it cannot
+     * sit in OFFENSES; it must be a well-formed slug: lower-case
+     * letters/digits in hyphen-separated words, no empty word, no
+     * leading/trailing hyphen. Anything else is not an article.
+     */
+    public static boolean enactable(String offenseId) {
+        String id = norm(offenseId);
+        if (id.isEmpty()) return false;
+        if (OFFENSES.contains(id)) return true;
+        if (!id.startsWith(LawRead.FORBIDDEN_FAMILY_PREFIX)) return false;
+        String family = id.substring(LawRead.FORBIDDEN_FAMILY_PREFIX.length());
+        return family.matches("[a-z0-9]+(-[a-z0-9]+)*");
+    }
+
+    /** Display label for an offense id ("murder-of-civilian" -> "Murder of Civilian",
+     *  "forbidden-working:combat" -> "Forbidden Working: Combat"). */
     public static String label(String offenseId) {
         String id = norm(offenseId);
         if (id.isEmpty()) return "";
@@ -43,10 +67,20 @@ public final class LawMath {
         for (String word : id.split("-")) {
             if (word.isEmpty()) continue;
             if (out.length() > 0) out.append(' ');
-            if (word.equals("of")) out.append(word);
-            else out.append(Character.toUpperCase(word.charAt(0))).append(word.substring(1));
+            int colon = word.indexOf(':');
+            if (colon >= 0) {
+                appendWord(out, word.substring(0, colon));
+                out.append(": ");
+                appendWord(out, word.substring(colon + 1));
+            } else appendWord(out, word);
         }
         return out.toString();
+    }
+
+    private static void appendWord(StringBuilder out, String word) {
+        if (word.isEmpty()) return;
+        if (word.equals("of")) out.append(word);
+        else out.append(Character.toUpperCase(word.charAt(0))).append(word.substring(1));
     }
 
     /** Status offenses are the government-gated identity crimes: heresy, apostasy, sedition (§J2). */
@@ -111,6 +145,39 @@ public final class LawMath {
         if (parsed[0].isEmpty()) return;
         if (!JusticeMath.statusOffenseEnabled(governmentId, parsed[0])) return; // constitutional gate wins
         out.put(parsed[0], new LawCodeRec.Article(true, parsed[1], enactedAtMillis));
+    }
+
+    // ------------------------------------------------------------ enactment (§J2, §J18)
+
+    /**
+     * §J2 enactment, the mutation half of JusticeManager.setArticle,
+     * stated purely so the manager and the tests walk the ONE path:
+     * set one article of {@code code} to {@code wantEnabled} (a null
+     * severity keeps an existing article's band, or MODERATE for a
+     * new one), stamp it enactedAtMillis = nowMillis + the enactment
+     * delay (so the change never applies to older offenses — no
+     * retroactivity), and clear lawPending (the leader has now seen
+     * and touched the code, §J1). Returns false — and changes
+     * nothing — when the id is not {@link #enactable}: no article is
+     * created for an unknown or malformed id.
+     */
+    public static boolean applyArticleChange(LawCodeRec code, String offenseId, boolean wantEnabled,
+                                             String severity, long nowMillis, long delayHours) {
+        if (code == null || !enactable(offenseId)) return false;
+        String id = norm(offenseId);
+        LawCodeRec.Article a = code.articles.get(id);
+        long enactedAt = nowMillis + delayHours * 3_600_000L;
+        if (a == null) {
+            a = new LawCodeRec.Article(wantEnabled,
+                    severity != null ? severity.trim().toUpperCase(Locale.ROOT) : "MODERATE", enactedAt);
+            code.articles.put(id, a);
+        } else {
+            a.enabled = wantEnabled;
+            if (severity != null) a.severity = severity.trim().toUpperCase(Locale.ROOT);
+            a.enactedAtMillis = enactedAt;
+        }
+        code.lawPending = false;
+        return true;
     }
 
     // ------------------------------------------------------------ negotiation leverage (§J6)

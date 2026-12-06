@@ -36,10 +36,13 @@ import java.util.TreeSet;
  *     the faction has banned corrupted churches in its territory —
  *     the boolean Sorcery's OffenseLogic.isHarboring verdict takes.
  *
- * These ids are read straight from the code's article map. They are
- * deliberately NOT added to {@link LawMath#OFFENSES} by this seam:
- * §J16 is a read API only, and the enactment surface (catalogue,
- * GUI, defaults) is unchanged 1.1.10 law.
+ * These ids are read straight from the code's article map. §J16
+ * itself was a read API only and deliberately did NOT add them to
+ * the enactment surface; §J18 (1.1.14) closed that gap — the two
+ * base ids now sit in {@link LawMath#OFFENSES} and the family form
+ * is enactable via {@link LawMath#enactable}, so a faction enacts
+ * them through the ordinary §J2 flow (JusticeManager.setArticle).
+ * This seam's verdict law is unchanged by §J18.
  */
 public final class LawRead {
 
