@@ -850,11 +850,17 @@ public final class JusticeManager {
      * refuses with the gate reason. A change sets enactedAtMillis =
      * now + the enactment delay (laws.enactment-delay-hours, or the
      * -fast delay for Fascist/Junta) — and a changed article never
-     * applies to older offenses (no retroactivity, §J2).
+     * applies to older offenses (no retroactivity, §J2). §J18: the
+     * §J16 Sorcery articles (forbidden-working, its family form
+     * forbidden-working:<family>, harboring-corrupted-church) enact
+     * through this same flow — they are plain articles with no
+     * government gate (articleGateReason reads "" for them).
      */
     public String setArticle(UUID factionId, String offenseId, Boolean enabled, String severity, String actorName) {
         String id = norm(offenseId);
-        if (!LawMath.OFFENSES.contains(id)) return "Unknown offense: " + offenseId;
+        // §J18: the catalogue plus the family-parameterized §J16 articles
+        // (LawMath.enactable) — every other id is still an unknown offense.
+        if (!LawMath.enactable(id)) return "Unknown offense: " + offenseId;
         LawCodeRec code = lawCodeOf(factionId);
         LawCodeRec.Article a = code.articles.get(id);
         boolean wantEnabled = enabled != null ? enabled : (a == null || a.enabled);
@@ -865,17 +871,10 @@ public final class JusticeManager {
         String gov = norm(govOf(factionId));
         long delayHours = ("fascist".equals(gov) || "junta".equals(gov))
                 ? cfgI("laws.enactment-delay-hours-fast", 12) : cfgI("laws.enactment-delay-hours", 24);
-        long enactedAt = System.currentTimeMillis() + delayHours * 3_600_000L;
-        if (a == null) {
-            a = new LawCodeRec.Article(wantEnabled,
-                    severity != null ? up(severity) : "MODERATE", enactedAt);
-            code.articles.put(id, a);
-        } else {
-            a.enabled = wantEnabled;
-            if (severity != null) a.severity = up(severity);
-            a.enactedAtMillis = enactedAt;
-        }
-        code.lawPending = false; // the leader has now seen and touched the code (§J1)
+        // The mutation itself is LawMath.applyArticleChange — the one
+        // enactment step (delay stamp + lawPending settlement, §J1).
+        LawMath.applyArticleChange(code, id, wantEnabled, severity, System.currentTimeMillis(), delayHours);
+        a = code.articles.get(id);
         String line = nameOf(factionId) + ": article " + LawMath.label(id) + " "
                 + (wantEnabled ? "ENACTED" : "REPEALED") + " at " + a.severity
                 + " by " + actorName + " (applies to offenses from " + delayHours + "h hence; never retroactively)";
