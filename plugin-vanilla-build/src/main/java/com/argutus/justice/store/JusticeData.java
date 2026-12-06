@@ -56,6 +56,11 @@ public final class JusticeData {
 
     public String lastDailyDate = "";
     public boolean catchUpDone;
+    /** §J17: the persistent law-shard migration marker. Once true, law
+     *  codes live ONLY in the shared shards (SharedLawCodes) and the
+     *  local justice.yml lawCodes section stays empty — this list then
+     *  holds only the in-memory cache of the shard picture. */
+    public boolean lawShardsMigrated;
     public int offenseSeq, caseSeq, custodySeq, facilitySeq, petitionSeq, contractSeq, boutSeq, championSeq;
 
     // ---- lookups ----
@@ -235,6 +240,7 @@ public final class JusticeData {
         m.put("oathBreaks", new LinkedHashMap<>(oathBreaks));
         m.put("lastDailyDate", lastDailyDate);
         m.put("catchUpDone", catchUpDone);
+        m.put("lawShardsMigrated", lawShardsMigrated);
         m.put("offenseSeq", offenseSeq);
         m.put("caseSeq", caseSeq);
         m.put("custodySeq", custodySeq);
@@ -268,6 +274,7 @@ public final class JusticeData {
             if (e.getValue() instanceof Number n) d.oathBreaks.put(String.valueOf(e.getKey()), n.intValue());
         d.lastDailyDate = m.get("lastDailyDate") == null ? "" : String.valueOf(m.get("lastDailyDate"));
         d.catchUpDone = Boolean.TRUE.equals(m.get("catchUpDone"));
+        d.lawShardsMigrated = Boolean.TRUE.equals(m.get("lawShardsMigrated"));
         d.offenseSeq = intOf(m.get("offenseSeq"));
         d.caseSeq = intOf(m.get("caseSeq"));
         d.custodySeq = intOf(m.get("custodySeq"));

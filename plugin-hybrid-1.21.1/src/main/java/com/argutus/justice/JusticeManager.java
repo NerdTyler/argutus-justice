@@ -25,6 +25,8 @@ import com.argutus.justice.model.LawCodeRec;
 import com.argutus.justice.logic.WarrantRules;
 import com.argutus.justice.model.OffenseRec;
 import com.argutus.justice.model.WarrantRec;
+import com.argutus.justice.store.LawShardMigration;
+import com.argutus.justice.store.SharedLawCodes;
 import com.argutus.justice.store.SharedWarrants;
 import com.argutus.justice.model.OathRec;
 import com.argutus.justice.model.PetitionRec;
@@ -100,6 +102,13 @@ public final class JusticeManager {
     private boolean crossEnabled;
     private String serverId = "";
 
+    // §J17 law-code shards: the shared per-faction law-code store.
+    // data.lawCodes is only a CACHE of the shard picture once this is
+    // up; every law read/write goes through the shards (see lawCodeOf,
+    // storedCode, persistLawCode). Down = the pre-1.1.12 local fallback
+    // runs and the migration retries on the next boot.
+    private SharedLawCodes lawShards;
+
     // Audit sweep 1.1.1 (MED-14): the Justice day boundary — the
     // scheduler's zone + reset time, captured from config at enable so
     // the static today() and the daily trigger can never disagree.
@@ -131,6 +140,7 @@ public final class JusticeManager {
         try { dayReset = LocalTime.parse(cfgS("daily-reset-time", "04:00")); }
         catch (Exception ignored) { /* keep the 04:00 default */ }
         initCrossServer();
+        initLawShards();
         if (!data.catchUpDone) catchUp();
         // Audit sweep 1.1.1 (HIGH-1): the ACTIVE hook retry driver
         // (NPCs 1.4.2 pattern) — guarantees the later available() calls
@@ -210,6 +220,164 @@ public final class JusticeManager {
     public boolean sharedUp() { return warrants != null && warrants.up(); }
     public String serverId() { return serverId; }
     public SharedWarrants warrants() { return warrants; }
+
+    // ---------------------------------------------------------------
+    // §J17: law-code shards (registry-shard conversion of §J2 codes)
+    // ---------------------------------------------------------------
+
+    public boolean lawsUp() { return lawShards != null && lawShards.up(); }
+    public SharedLawCodes lawShards() { return lawShards; }
+
+    /**
+     * §J17 addressing, the Faith-registry convention (§F15): the config
+     * path `laws.shared-dir` (default "shared/justice-laws") resolves
+     * RELATIVE to the server data root — the plugin data folder's
+     * grandparent — so the default lands at /data/shared/justice-laws
+     * in the containers, the same shared volume the §J15 warrant root
+     * is bind-mounted from; an absolute path is honored as-is. The
+     * shard MECHANICS are §J15's (ShardFiles/ShardCodec, per-record
+     * lock, revision-checked merge-on-write); only the addressing
+     * follows Faith, because law codes must resolve even where the
+     * Letters-root warrant config is unset.
+     */
+    private void initLawShards() {
+        String dir = cfgS("laws.shared-dir", "shared/justice-laws");
+        if (dir == null || dir.isBlank()) dir = "shared/justice-laws";
+        java.nio.file.Path root = java.nio.file.Path.of(dir);
+        if (!root.isAbsolute())
+            root = plugin.getDataFolder().toPath().getParent().getParent().resolve(dir).normalize();
+        String writer = serverId == null || serverId.isBlank() ? "local" : serverId;
+        lawShards = new SharedLawCodes(root, writer, cfgI("justice.cross-server.lock-stale-seconds", 30));
+        if (!lawShards.init()) {
+            plugin.getLogger().warning("Justice §J17: shared law dir unreachable at " + root
+                    + " — DEGRADED: law codes run LOCAL-only this boot (pre-1.1.12 behavior) and the shard migration retries next boot.");
+            return;
+        }
+        plugin.getLogger().info("Justice §J17 law shards UP — writer=" + writer + ", laws-dir=" + root);
+        migrateLawCodesToShards();
+        refreshLawCodesFromShards();
+    }
+
+    /**
+     * §J17 ONE-TIME MIGRATION, at first enable with shards up and no
+     * marker: (a) justice.yml is FIRST copied to
+     * justice.yml.bak-<timestamp>-preshard; (b) LawShardMigration
+     * decides per faction against the shards already on disk; every
+     * decision is appended to law-migration-report.txt in the data
+     * folder AND logged; (c) the local section is emptied, the
+     * persistent marker set, and justice.yml saved — a second boot
+     * sees the marker and does nothing. When the shards are DOWN the
+     * migration does not run at all: local codes stay live and the
+     * whole thing retries on a later boot.
+     */
+    private void migrateLawCodesToShards() {
+        if (data.lawShardsMigrated) return;
+        String stamp = java.time.LocalDateTime.now()
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+        List<String> report = new ArrayList<>();
+        report.add("=== §J17 law-shard migration " + stamp + " (writer=" + lawShards.serverId() + ") ===");
+        // (a) the pre-shard backup, before anything moves
+        try {
+            java.io.File live = store.file();
+            if (live.isFile()) {
+                java.nio.file.Path bak = live.toPath().resolveSibling("justice.yml.bak-" + stamp + "-preshard");
+                java.nio.file.Files.copy(live.toPath(), bak, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                report.add("BACKUP: justice.yml -> " + bak.getFileName());
+            } else report.add("BACKUP: no live justice.yml yet — nothing to copy.");
+        } catch (Exception e) {
+            // A failed backup ABORTS the migration: never move the only
+            // copy of the codes without the safety copy landing first.
+            plugin.getLogger().warning("Justice §J17 migration ABORTED — pre-shard backup failed: " + e.getMessage());
+            return;
+        }
+        // (b) per-faction decisions against the shards already on disk
+        Map<UUID, LawCodeRec> existing = new LinkedHashMap<>();
+        for (LawCodeRec c : lawShards.scanCodes()) existing.put(c.faction, c);
+        var outcome = LawShardMigration.migrate(data.lawCodes, existing, false, lawShards.serverId());
+        report.addAll(outcome.report());
+        int written = 0;
+        for (LawCodeRec w : outcome.writes()) if (lawShards.saveCode(w)) written++;
+        if (written != outcome.writes().size()) {
+            plugin.getLogger().warning("Justice §J17 migration INCOMPLETE — " + written + "/" + outcome.writes().size()
+                    + " shard writes landed; marker NOT set, local codes kept, retry next boot.");
+            appendLawMigrationReport(report);
+            return;
+        }
+        // (c) local section migrated: emptied + persistent marker
+        data.lawCodes.clear();
+        data.lawShardsMigrated = true;
+        report.add("DONE: local lawCodes section emptied, marker lawShardsMigrated=true set; "
+                + existing.size() + " shard(s) pre-existed, " + written + " written this boot.");
+        appendLawMigrationReport(report);
+        for (String line : report) plugin.getLogger().info("Justice §J17 migration: " + line);
+        save();
+    }
+
+    private void appendLawMigrationReport(List<String> lines) {
+        try {
+            java.nio.file.Path f = plugin.getDataFolder().toPath().resolve("law-migration-report.txt");
+            java.nio.file.Files.write(f, lines, java.nio.charset.StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        } catch (Exception e) {
+            plugin.getLogger().warning("Justice §J17: migration report append failed: " + e.getMessage());
+        }
+    }
+
+    /** Replace the in-memory cache with the fresh shard picture. */
+    public void refreshLawCodesFromShards() {
+        if (!lawsUp()) return;
+        data.lawCodes.clear();
+        data.lawCodes.addAll(lawShards.scanCodes());
+    }
+
+    /**
+     * §J17 READ: the faction's code, FRESH from its shard when shards
+     * are up (the other server's amendments are visible on the next
+     * read, never from a stale boot cache); the cache otherwise. Never
+     * creates a code. This is the read every consumer — §J16 LawRead
+     * included — goes through.
+     */
+    public LawCodeRec storedCode(UUID factionId) {
+        if (factionId == null) return null;
+        if (lawsUp()) {
+            LawCodeRec fresh = lawShards.loadCode(factionId);
+            if (fresh != null) {
+                data.lawCodes.removeIf(c -> factionId.equals(c.faction));
+                data.lawCodes.add(fresh);
+                return fresh;
+            }
+            // No shard: the faction has no shared code. A cached entry
+            // can only be a degraded-window local seed — drop it from
+            // the picture so reads stay honest once shards are up.
+            data.lawCodes.removeIf(c -> factionId.equals(c.faction));
+            return null;
+        }
+        return data.lawCodeOf(factionId);
+    }
+
+    /**
+     * §J17 WRITE: push a mutated cached code through the shard's
+     * revision-checked merge-on-write (the mutator re-applies the
+     * caller's state onto the FRESH disk record under the lock, so a
+     * concurrent amendment on the other server is merged, not lost),
+     * then refresh the cache entry from the written record. No-op when
+     * shards are down — the local save() carries the code as before.
+     */
+    private void persistLawCode(LawCodeRec mutated) {
+        if (!lawsUp() || mutated == null || mutated.faction == null) return;
+        LawCodeRec snapshot = mutated.copy();
+        var mr = lawShards.mutateCode(mutated.faction, mutated.revision, fresh -> { fresh.absorb(snapshot); return ""; });
+        if (mr.ok() && mr.rec() != null) {
+            data.lawCodes.removeIf(c -> mutated.faction.equals(c.faction));
+            data.lawCodes.add(mr.rec());
+            mutated.absorb(mr.rec());
+            if (mr.lockStolen()) plugin.getLogger().warning("Justice §J17: law-code lock for " + mutated.faction
+                    + " was stale-stolen — the other server's writer had died mid-amendment (§J15 JC-10 discipline).");
+        } else {
+            plugin.getLogger().warning("Justice §J17: law amendment for " + mutated.faction
+                    + " did NOT land in the shard: " + mr.refusal());
+        }
+    }
 
     /** Fresh view: foreign shared warrants become transient OffenseRec
      *  renders (the bounty board and text legs read ONE list, as
@@ -486,7 +654,7 @@ public final class JusticeManager {
 
     private String severityOfOffense(OffenseRec o) {
         if (o == null) return "MODERATE";
-        LawCodeRec code = data.lawCodeOf(o.faction);
+        LawCodeRec code = storedCode(o.faction);
         if (code != null) {
             LawCodeRec.Article a = code.articles.get(o.offenseId);
             if (a != null && a.severity != null) return a.severity;
@@ -565,7 +733,7 @@ public final class JusticeManager {
      * lawPending; codes for factions founded afterwards are not.
      */
     public LawCodeRec lawCodeOf(UUID factionId) {
-        LawCodeRec existing = data.lawCodeOf(factionId);
+        LawCodeRec existing = storedCode(factionId);
         if (existing != null) return existing;
         FactionsHook.FactionInfo f = factions.byId(factionId);
         String gov = f == null || f.governmentId() == null ? "" : f.governmentId();
@@ -578,6 +746,19 @@ public final class JusticeManager {
         }
         LawCodeRec code = new LawCodeRec(factionId, !data.catchUpDone);
         code.articles.putAll(LawMath.defaultCode(gov, base, adds, System.currentTimeMillis()));
+        // §J17: a NEW code is born in its shard (rev 1) when shards are
+        // up — if the other server seeded the same faction first, ITS
+        // shard is the code and this seed is discarded, never written.
+        if (lawsUp()) {
+            LawCodeRec created = lawShards.createCode(code);
+            if (created != null) {
+                data.lawCodes.removeIf(c -> factionId.equals(c.faction));
+                data.lawCodes.add(created);
+                return created;
+            }
+            plugin.getLogger().warning("Justice §J17: law-code seed for " + factionId
+                    + " could not land in its shard — carrying it locally this boot.");
+        }
         data.lawCodes.add(code);
         save();
         return code;
@@ -590,7 +771,8 @@ public final class JusticeManager {
     /**
      * §J16 READ-ONLY: is offenseId's article enacted and in force in
      * this faction's law code right now? Reads the STORED code via
-     * data.lawCodeOf — never the get-or-create lawCodeOf above — so a
+     * storedCode (§J17: fresh from the faction's shared shard) — never
+     * the get-or-create lawCodeOf above — so a
      * read creates no code, seeds no defaults and saves nothing; a
      * faction Justice has no code for reads as enacting nothing.
      */
@@ -600,7 +782,7 @@ public final class JusticeManager {
 
     /** §J16 READ-ONLY: as {@link #lawArticleEnacted}, judged at atMillis (no retroactivity, §J2). */
     public boolean lawArticleEnactedAt(UUID factionId, String offenseId, long atMillis) {
-        return LawRead.articleEnacted(data.lawCodeOf(factionId), offenseId, atMillis);
+        return LawRead.articleEnacted(storedCode(factionId), offenseId, atMillis);
     }
 
     /**
@@ -611,7 +793,7 @@ public final class JusticeManager {
      * the blanket article only.
      */
     public boolean forbidsWorking(UUID factionId, String spellFamily) {
-        return LawRead.forbidsWorking(data.lawCodeOf(factionId), spellFamily, System.currentTimeMillis());
+        return LawRead.forbidsWorking(storedCode(factionId), spellFamily, System.currentTimeMillis());
     }
 
     /**
@@ -620,12 +802,12 @@ public final class JusticeManager {
      * boolean Sorcery's OffenseLogic.isHarboring verdict takes?
      */
     public boolean bansCorruptedChurches(UUID factionId) {
-        return LawRead.corruptedChurchesBanned(data.lawCodeOf(factionId), System.currentTimeMillis());
+        return LawRead.corruptedChurchesBanned(storedCode(factionId), System.currentTimeMillis());
     }
 
     /** §J16 READ-ONLY: the spell families this faction's code expressly bans (sorted; blanket article not listed). */
     public Set<String> bannedSpellFamilies(UUID factionId) {
-        return LawRead.bannedSpellFamilies(data.lawCodeOf(factionId), System.currentTimeMillis());
+        return LawRead.bannedSpellFamilies(storedCode(factionId), System.currentTimeMillis());
     }
 
     /**
@@ -690,6 +872,7 @@ public final class JusticeManager {
                 + " by " + actorName + " (applies to offenses from " + delayHours + "h hence; never retroactively)";
         ledger(factionId, "LAW", line);
         annals(line + ".");
+        persistLawCode(code);
         save();
         return line + ".";
     }
@@ -740,6 +923,7 @@ public final class JusticeManager {
                 + " (applies to cases docketed from " + delayHours + "h hence; never retroactively, §J14.1)";
         ledger(factionId, "LAW", line);
         annals(line + ".");
+        persistLawCode(code);
         save();
         return line + ".";
     }
@@ -752,6 +936,7 @@ public final class JusticeManager {
         String line = nameOf(factionId) + ": constitution " + (forbids ? "FORBIDS the ordeal entirely — even the civil limb is closed (R42)"
                 : "no longer forbids the ordeal outright") + " [recorded by " + actorName + "]";
         ledger(factionId, "LAW", line);
+        persistLawCode(code);
         save();
         return line + ".";
     }
@@ -772,6 +957,7 @@ public final class JusticeManager {
         String line = nameOf(factionId) + ": private-prison ban article " + (ban ? "ENACTED" : "REPEALED") + " by " + actor.getName();
         ledger(factionId, "LAW", line);
         annals(line + ".");
+        persistLawCode(code);
         save();
         return line + ".";
     }
@@ -3414,7 +3600,9 @@ public final class JusticeManager {
                 + " | ledger " + data.ledger.size() + " lines, deaths ledger " + data.deathsLedger.size()
                 + " | §J15 shared=" + (crossEnabled ? (sharedUp() ? "UP" : "DOWN-DEGRADED") : "disabled")
                 + " server=" + serverId
-                + (sharedUp() ? " sharedWarrants=" + this.warrants.scanWarrants().size() + " quarantined=" + this.warrants.quarantined() : "") + ".";
+                + (sharedUp() ? " sharedWarrants=" + this.warrants.scanWarrants().size() + " quarantined=" + this.warrants.quarantined() : "")
+                + " | §J17 lawShards=" + (lawsUp() ? "UP" : "DOWN-LOCAL") + " migrated=" + data.lawShardsMigrated
+                + (lawsUp() ? " shardCodes=" + lawShards.scanCodes().size() + " quarantined=" + lawShards.quarantined() : "") + ".";
     }
 
     // ------------------------------------------------------------------

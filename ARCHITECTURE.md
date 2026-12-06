@@ -67,6 +67,19 @@ here, not in the manager.
 - Persistence: `store/JusticeStore` → `justice.yml` in the plugin
   data folder, saved atomically (temp file + rename). Persisted
   keys are frozen — a rename is a data migration, not a refactor.
+- Law codes (§J17, 1.1.12): NOT in `justice.yml` anymore. One shard
+  per faction (`store/SharedLawCodes`, `<factionUuid>.yml`) in the
+  shared law dir (`laws.shared-dir`, default `shared/justice-laws`
+  resolved against the server data root — the Faith-registry
+  convention), on the §J15 spine (`ShardFiles`/`ShardCodec`,
+  per-record lock, revision-checked merge-on-write). Reads are
+  fresh via `JusticeManager.storedCode`; `JusticeData.lawCodes` is
+  only a cache of the shard picture. The one-time migration out of
+  `justice.yml` is `store/LawShardMigration` (pure decisions) +
+  the manager's enable path (pre-shard backup, report file, the
+  persisted `lawShardsMigrated` marker). Warrants cross the same
+  way since §J15 (`store/SharedWarrants`); everything else —
+  offenses, cases, custody, facilities, seq counters — stays local.
 - The manager mutates records in place and calls `save()`; the
   daily cycle is `runDaily` (04:00 America/Detroit), which runs the
   §J13 passes — custody, facilities, contracts, imports — in order.

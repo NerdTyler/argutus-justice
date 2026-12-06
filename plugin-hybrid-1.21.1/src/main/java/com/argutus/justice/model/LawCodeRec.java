@@ -42,6 +42,14 @@ public final class LawCodeRec {
     // tried under the code as it stood at docketing (§J14.1 no-retroactivity).
     public String combatPrevArticleState = "";
     public boolean combatPrevSet;
+    // §J17 shard fields: the revision-checked shared shard carries these.
+    // revision starts at 1 on the first shard write and bumps on every
+    // merge-on-write mutation; updatedAtMillis is the last-amended stamp
+    // the §J17 migration conflict rule compares. Pre-shard local records
+    // carry revision 0 / updatedAtMillis 0 until the migration stamps them.
+    public long revision;
+    public String writer = "";
+    public long updatedAtMillis;
     public final LinkedHashMap<String, Article> articles = new LinkedHashMap<>();
 
     /** One article of the code: an offense id's on/off state, severity band and enactment time. */
@@ -83,9 +91,48 @@ public final class LawCodeRec {
         this.lawPending = lawPending;
     }
 
+    public LawCodeRec copy() { return fromMap(toMap()); }
+
+    /** §J17: overwrite this record's whole state (shard fields included)
+     *  with {@code other}'s — the merge-on-write mutator's copy step. */
+    public void absorb(LawCodeRec other) {
+        if (other == null) return;
+        LawCodeRec c = other.copy();
+        this.faction = c.faction;
+        this.lawPending = c.lawPending;
+        this.privatePrisonBan = c.privatePrisonBan;
+        this.combatArticleState = c.combatArticleState;
+        this.combatEnactedAtMillis = c.combatEnactedAtMillis;
+        this.constitutionForbidsCombat = c.constitutionForbidsCombat;
+        this.combatPrevArticleState = c.combatPrevArticleState;
+        this.combatPrevSet = c.combatPrevSet;
+        this.revision = c.revision;
+        this.writer = c.writer;
+        this.updatedAtMillis = c.updatedAtMillis;
+        this.articles.clear();
+        this.articles.putAll(c.articles);
+    }
+
+    /**
+     * §J17: the code's last-amended stamp for the migration conflict
+     * rule — the recorded updatedAtMillis when the record carries one,
+     * else the latest article/combat enactment stamp it does carry
+     * (pre-shard local records were never stamped, but their articles
+     * were). 0 when the record carries no time at all.
+     */
+    public long lastAmendedMillis() {
+        long t = updatedAtMillis;
+        if (t > 0) return t;
+        for (Article a : articles.values()) t = Math.max(t, a.enactedAtMillis);
+        return Math.max(t, combatEnactedAtMillis);
+    }
+
     public Map<String, Object> toMap() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("faction", String.valueOf(faction));
+        m.put("revision", revision);
+        m.put("writer", writer);
+        m.put("updatedAtMillis", updatedAtMillis);
         m.put("lawPending", lawPending);
         m.put("privatePrisonBan", privatePrisonBan);
         m.put("combatArticleState", combatArticleState);
@@ -104,6 +151,9 @@ public final class LawCodeRec {
         if (m == null || m.get("faction") == null) return null;
         LawCodeRec r = new LawCodeRec();
         try { r.faction = UUID.fromString(String.valueOf(m.get("faction"))); } catch (Exception e) { return null; }
+        r.revision = lng(m.get("revision"), 0);
+        r.writer = str(m.get("writer"), "");
+        r.updatedAtMillis = lng(m.get("updatedAtMillis"), 0);
         r.lawPending = Boolean.TRUE.equals(m.get("lawPending"));
         r.privatePrisonBan = Boolean.TRUE.equals(m.get("privatePrisonBan"));
         r.combatArticleState = str(m.get("combatArticleState"), "");

@@ -23,6 +23,15 @@ laws:
   # ever applies retroactively (JusticeMath.lawAppliesToOffense).
   enactment-delay-hours: 24      # standard governments
   enactment-delay-hours-fast: 12 # fascist / junta - shorter, still delayed
+  # §J17 (1.1.12): law codes live in per-faction SHARDS in this shared
+  # directory — one <factionUuid>.yml per faction, revision-checked
+  # merge-on-write (§J15 spine), so both servers read and amend the SAME
+  # code. A relative path resolves against the server data root (the
+  # Faith registry convention), i.e. /data/shared/justice-laws in the
+  # containers; an absolute path is honored as-is. The one-time
+  # migration out of justice.yml runs at first enable (backup +
+  # law-migration-report.txt + the lawShardsMigrated marker).
+  shared-dir: "shared/justice-laws"
   # §J2 default law codes, seeded per faction at first run (the §J2 table).
   # Format per entry: offense-id:SEVERITY. Government ADD lists layer on top
   # of base; constitutional gates still apply (a republic never receives the
@@ -122,6 +131,13 @@ trial-by-combat:
   faith-never-forbids-tenets: ["undeath"]
   faith-tenets: {}               # e.g. faith-tenets: { faith-of-the-dove: ["nonviolence"] }
   kin-pairs: []                  # §J14.4: "fighterKeyA|fighterKeyB" pairs who may never be paired (kin never fight kin)
+
+justice:
+  cross-server:                   # §J15 (1.1.10) — ALL NEW keys; enabled:false = 1.1.9 behavior, stores untouched
+    enabled: true                 # §J15 master switch (the warrant seam only — nothing else crosses)
+    shared-dir: ""                # the SAME root as letters.cross-server.shared-dir; empty = shared mode refuses (§9.6)
+    server-id: ""                 # "hybrid" | "vanilla" — must equal the Letters value on the same server
+    lock-stale-seconds: 30        # the spine's one stale-lock timeout
 
 private:
   # §J13: companies HOLD prisoners under contract - they never sentence
