@@ -1,0 +1,147 @@
+# ArgutusJustice 1.1.1 - law codes, evidence, courts, sentences and prisons
+# for the Argutus stack. Every number from SPEC.md (§J1-J14) lives here.
+# NO-MAINTENANCE LAW: prisons detect, build-demand, staff, feed, release and
+# audit themselves on the daily cycle; courts sit themselves under the §J7
+# fallback jurisdiction. Players judge, plead, petition and decide - they
+# never run the machine.
+timezone: "America/Detroit"
+daily-reset-time: "04:00"        # law/court/prison daily cycle processed here, Detroit time
+
+hooks:                            # audit sweep 1.1.1 (HIGH-1): active retry driver for the sibling hooks
+  retry-interval-ticks: 300       # attempt each unconnected hook every ~15s
+  retry-max-attempts: 40          # per-hook budget (~10 min); a hook that never connects is left off, never spun on forever
+
+flow:                             # 1.1.8 (shipped-code audit NEW-2): chat captures and two-click
+                                  # arms are session state with a lifetime, on both legs
+  capture-ttl-seconds: 120        # a chat capture left unanswered this long lapses — the next
+                                  # message posts as ordinary chat instead of being eaten
+  arm-ttl-seconds: 120            # a two-click arm older than this re-arms instead of executing;
+                                  # quitting clears captures and arms outright (nothing survives relog)
+
+laws:
+  # §J2: law changes are public record with an enactment delay, and NO law
+  # ever applies retroactively (JusticeMath.lawAppliesToOffense).
+  enactment-delay-hours: 24      # standard governments
+  enactment-delay-hours-fast: 12 # fascist / junta - shorter, still delayed
+  # §J17 (1.1.12): law codes live in per-faction SHARDS in this shared
+  # directory — one <factionUuid>.yml per faction, revision-checked
+  # merge-on-write (§J15 spine), so both servers read and amend the SAME
+  # code. A relative path resolves against the server data root (the
+  # Faith registry convention), i.e. /data/shared/justice-laws in the
+  # containers; an absolute path is honored as-is. The one-time
+  # migration out of justice.yml runs at first enable (backup +
+  # law-migration-report.txt + the lawShardsMigrated marker).
+  shared-dir: "shared/justice-laws"
+  # §J2 default law codes, seeded per faction at first run (the §J2 table).
+  # Format per entry: offense-id:SEVERITY. Government ADD lists layer on top
+  # of base; constitutional gates still apply (a republic never receives the
+  # status offenses; an anarchist code carries no imprisonment articles).
+  defaults:
+    base:
+      - "theft:MODERATE"
+      - "assault:MODERATE"
+      - "murder-of-civilian:CAPITAL"
+      - "trespass:MINOR"
+      - "smuggling:MODERATE"
+      - "toll-evasion:MINOR"
+      - "tax-evasion:MODERATE"
+      - "vandalism:MINOR"
+      - "desertion:SERIOUS"
+      - "oath-breaking:MODERATE"
+      - "bribery:MODERATE"
+      - "resisting-arrest:MODERATE"
+    theocracy: ["heresy:SERIOUS", "apostasy:SERIOUS"]
+    fascist: ["sedition:SERIOUS"]
+    junta: ["sedition:SERIOUS"]
+
+evidence:
+  warrant-threshold: 50          # §J3: at/above, a warrant issues; below, guards watch only
+  trace-half-life-hours: 48      # physical traces decay on this half-life
+  cold-case-patrols: 1           # patrol presence credited to each open case per day
+
+courts:
+  plea-discount: 0.25            # §J4: guilty plea sentence discount
+  jury-size: 7                   # republic jury panel (citizen + player jurors together)
+
+fallback:
+  # §J7 FALLBACK JURISDICTION: the Director may sentence a PLAYER only when
+  # no human sentencing authority exists (branch a) or the case sat untouched
+  # past this window (branch b). The window has a HARD FLOOR of 12h enforced
+  # in JusticeMath.effectiveFallbackWindowHours - it cannot be configured away.
+  window-hours: 24
+  machine-evidence-margin: 10    # machine trials convict only ABOVE the normal bar + this
+  capital-hold-days: 30          # capital-eligible machine cases hold at the top non-capital
+                                 # sentence this long awaiting a human, then commute by rule
+
+sentences:
+  # §J6: player terms are REAL-TIME and offline time counts (never a logout ban).
+  player-term-minor-minutes: 30
+  player-term-major-minutes: 120
+  wrongful-compensation-per-day: 50   # §J12 QJ4 default: term-served-scaled
+  review-reduction-factor: 0.5        # a reviewer's REDUCE halves the remaining sentence
+
+bounties:
+  # §J3: posted when a warrant issues, by the offense article's severity band.
+  minor: 50
+  moderate: 150
+  serious: 400
+  capital: 1000
+
+prisons:
+  confinement-radius: 12         # §J6: player prisoners are boundary-confined to this radius
+  prisoners-per-guard-jail: 4    # §J13: staffing ratios the Director auto-fills toward
+  prisoners-per-guard-stockade: 6
+  prisoners-per-guard-prison: 8
+  guard-wage: 20                 # daily guard wage reference - bribery math reads it (§J6)
+  guard-wage-satisfaction: 0.5   # 0..1 how well-paid the holder's guards feel (bribery resistance)
+  food-buffer-days: 2            # §J13: buy contracts fire BEFORE the chest falls below this
+  food-price-per-prisoner-day: 6 # market purchase price when the food chest runs short
+  overholding-compensation-per-day: 25  # §J13: holding past term fines the OPERATOR to the prisoner
+  commutation-base-per-day: 40   # §J6: buy out the remaining term, escalating per day
+  commutation-escalation: 0.10
+  ransom-base: 150               # §J6: prisoner value model base (rank/skills/citizenship scale it)
+  audit-cost: 100                # leader audit: resets corruption, guard morale dip (§J6)
+  audit-interval-days: 7         # §J13: the Director audits its own facilities on this schedule
+  escape-enhancement-days: 2     # discovered escape attempt: citizen term enhancement
+  escape-enhancement-minutes: 30 # ... and the player-term equivalent
+  solitary-days: 3               # discovered attempt: no labor, no visits
+  riot-force-death-chance: 0.25  # §J6: suppressing a riot by force can kill (ledgered, atrocity rules)
+
+trial-by-combat:
+  # §J14: trial by combat — a law-code article any faction enables, restricts
+  # or bans under its constitution (§J14.2 matrix; rulings R42-R47). The
+  # verdict by combat REPLACES the evidence verdict.
+  answer-window-hours: 24        # §J14.4: the court must field a side within this, else the demand is UNANSWERED
+  schedule-delay-hours: 24       # a scheduled bout is fought this long after scheduling
+  demand-cooldown-days: 7        # §J14.8: after LOSING a bout, the accused waits this long (spec name: justice.trial-by-combat.demand-cooldown-days)
+  capital-death-bouts: true      # §J14.10 Reading B (R44): CAPITAL bouts are fought TO THE DEATH;
+                                 # false = Reading A, yield-always (spec name: justice.trial-by-combat.capital-death-bouts)
+  combat-kit: "justice.combat-kit" # §J14.5: the COURT KIT template (Tournaments host-kit mode, identical gear)
+  oligarchy-bond-serious: 500    # §J14.2: an Oligarchy SERIOUS demand posts this combat bond
+  oligarchy-bond-capital: 1500   # §J14.2: ... and a CAPITAL demand posts this
+  champion-death-compensation: 250 # §J14.4: honor compensation owed to a dead champion's household (weregild pattern)
+  citizen-demand-evidence: 60    # §J14.9: a citizen accused's disposition originates a demand at/above this evidence
+  honor-offenses: ["assault", "oath-breaking"] # §J14.3: the honor classes an ACCUSER may demand in
+  # §J14.1 faith overlay: a state faith whose tenet set carries a forbidding
+  # tenet greys the article out; an Undeath tenet NEVER forbids (death is its
+  # sacrament); War/Warlike tenets bless and never forbid. Tenets are read
+  # from ArgutusFaith where it exposes them, plus the per-religion lists
+  # under faith-tenets below.
+  faith-forbidding-tenets: ["sanctity-of-life", "nonviolence", "pacifism"]
+  faith-never-forbids-tenets: ["undeath"]
+  faith-tenets: {}               # e.g. faith-tenets: { faith-of-the-dove: ["nonviolence"] }
+  kin-pairs: []                  # §J14.4: "fighterKeyA|fighterKeyB" pairs who may never be paired (kin never fight kin)
+
+justice:
+  cross-server:                   # §J15 (1.1.10) — ALL NEW keys; enabled:false = 1.1.9 behavior, stores untouched
+    enabled: true                 # §J15 master switch (the warrant seam only — nothing else crosses)
+    shared-dir: ""                # the SAME root as letters.cross-server.shared-dir; empty = shared mode refuses (§9.6)
+    server-id: ""                 # "hybrid" | "vanilla" — must equal the Letters value on the same server
+    lock-stale-seconds: 30        # the spine's one stale-lock timeout
+
+private:
+  # §J13: companies HOLD prisoners under contract - they never sentence
+  # (JusticeMath.companyMaySentence is a tested hard false).
+  per-diem-default: 20           # per prisoner per day, billed to the client faction
+  inspection-interval-days: 7    # client inspections (fascist commissar contracts: half this)
+  labor-revenue-share: 0.25      # prisoner-labor output share owed to the sentencing faction
