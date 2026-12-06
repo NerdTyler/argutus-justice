@@ -13,6 +13,7 @@ import com.argutus.justice.logic.DayMath;
 import com.argutus.justice.logic.FlowMath;
 import com.argutus.justice.logic.JusticeMath;
 import com.argutus.justice.logic.LawMath;
+import com.argutus.justice.logic.LawRead;
 import com.argutus.justice.logic.PrisonMath;
 import com.argutus.justice.model.BoutRec;
 import com.argutus.justice.model.CaseRec;
@@ -21,7 +22,10 @@ import com.argutus.justice.model.ContractRec;
 import com.argutus.justice.model.CustodyRec;
 import com.argutus.justice.model.FacilityRec;
 import com.argutus.justice.model.LawCodeRec;
+import com.argutus.justice.logic.WarrantRules;
 import com.argutus.justice.model.OffenseRec;
+import com.argutus.justice.model.WarrantRec;
+import com.argutus.justice.store.SharedWarrants;
 import com.argutus.justice.model.OathRec;
 import com.argutus.justice.model.PetitionRec;
 import com.argutus.justice.store.JusticeData;
@@ -44,6 +48,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -88,6 +93,13 @@ public final class JusticeManager {
     private JusticeData data;
     private HookRetryDriver hookDriver;
 
+    // §J15 cross-server warrant seam: the shared warrant store + this
+    // server's id (§11 config twin of Letters §L17). crossEnabled=false
+    // is the §11 twin: 1.1.10 behaves as 1.1.9, stores untouched (pin 24).
+    private SharedWarrants warrants;
+    private boolean crossEnabled;
+    private String serverId = "";
+
     // Audit sweep 1.1.1 (MED-14): the Justice day boundary — the
     // scheduler's zone + reset time, captured from config at enable so
     // the static today() and the daily trigger can never disagree.
@@ -118,6 +130,7 @@ public final class JusticeManager {
         catch (Exception ignored) { /* keep the Detroit default */ }
         try { dayReset = LocalTime.parse(cfgS("daily-reset-time", "04:00")); }
         catch (Exception ignored) { /* keep the 04:00 default */ }
+        initCrossServer();
         if (!data.catchUpDone) catchUp();
         // Audit sweep 1.1.1 (HIGH-1): the ACTIVE hook retry driver
         // (NPCs 1.4.2 pattern) — guarantees the later available() calls
@@ -160,8 +173,186 @@ public final class JusticeManager {
 
     public void save() {
         if (store == null || data == null) return;
+        // §J15: sharedView offenses are renders of FOREIGN warrants —
+        // they are never persisted into this server's justice.yml.
+        List<OffenseRec> views = new ArrayList<>();
+        data.offenses.removeIf(o -> { if (o.sharedView) { views.add(o); return true; } return false; });
         try { store.save(data); }
         catch (Exception e) { plugin.getLogger().warning("Justice save failed: " + e.getMessage()); }
+        finally { data.offenses.addAll(views); }
+    }
+
+    // ---------------------------------------------------------------
+    // §J15: the warrant seam (Letters §L17 brief §7)
+    // ---------------------------------------------------------------
+
+    private void initCrossServer() {
+        crossEnabled = plugin.getConfig().getBoolean("justice.cross-server.enabled", true);
+        serverId = cfgS("justice.cross-server.server-id", "");
+        if (!crossEnabled) { plugin.getLogger().info("Justice §J15 cross-server DISABLED — per-server world (1.1.9 behavior)."); return; }
+        String dir = cfgS("justice.cross-server.shared-dir", "");
+        if (dir == null || dir.isBlank() || serverId == null || serverId.isBlank()) {
+            plugin.getLogger().warning("Justice §J15: cross-server enabled but shared-dir/server-id unset — shared mode REFUSED (§9.6); warrant issues will refuse honestly.");
+            warrants = null;
+            return;
+        }
+        warrants = new SharedWarrants(java.nio.file.Path.of(dir), serverId,
+                cfgI("justice.cross-server.lock-stale-seconds", 30));
+        if (warrants.init()) {
+            plugin.getLogger().info("Justice §J15 cross-server UP — server-id=" + serverId + ", shared-dir=" + dir);
+            refreshSharedWarrants();
+        } else {
+            plugin.getLogger().warning("Justice §J15: shared dir unreachable at " + dir + " — degraded mode (§9.6): no shadow warrants, issues refuse.");
+        }
+    }
+
+    public boolean crossEnabled() { return crossEnabled; }
+    public boolean sharedUp() { return warrants != null && warrants.up(); }
+    public String serverId() { return serverId; }
+    public SharedWarrants warrants() { return warrants; }
+
+    /** Fresh view: foreign shared warrants become transient OffenseRec
+     *  renders (the bounty board and text legs read ONE list, as
+     *  shipped); local offenses keep their own records — their
+     *  judgments read the WarrantRec fresh, never the snapshot (§7.1). */
+    public void refreshSharedWarrants() {
+        if (!sharedUp()) return;
+        data.offenses.removeIf(o -> o.sharedView);
+        for (WarrantRec w : warrants.scanWarrants()) {
+            boolean local = false;
+            for (OffenseRec o : data.offenses) if (!o.offenseUuid.isEmpty() && o.offenseUuid.equals(w.offenseUuid)) { local = true; break; }
+            if (local) continue;
+            OffenseRec view = new OffenseRec(
+                    w.legacyOffenseId == null || w.legacyOffenseId.isEmpty() ? w.recordUuid : w.legacyOffenseId,
+                    w.jurisdictionFaction, w.offenderKey, w.offenderName, w.offenseId, w.warrantAtMillis);
+            view.offenseUuid = w.offenseUuid;
+            view.sharedView = true;
+            view.status = switch (w.status) {
+                case "WARRANT" -> "WARRANT";
+                case "ARRESTED" -> "ARRESTED";
+                default -> "CLOSED"; // SETTLED-DEAD / VOIDED / EXPIRED-RESERVED render closed
+            };
+            view.bounty = w.bounty;
+            view.warrantAtMillis = w.warrantAtMillis;
+            data.offenses.add(view);
+        }
+    }
+
+    /** §7.3: hasWarrant answers from the FRESH shared scan when the
+     *  seam is on — either server's warrants count; the local snapshot
+     *  is never consulted (pin 16/21). Custody answers stay local. */
+    public boolean hasWarrant(String offenderKey) {
+        if (offenderKey == null) return false;
+        if (crossEnabled) return sharedUp() && WarrantRules.hasWarrantIn(warrants.scanWarrants(), offenderKey);
+        for (OffenseRec o : data.offenses)
+            if (o.offenderKey.equals(offenderKey) && "WARRANT".equals(o.status)) return true;
+        return false;
+    }
+
+    /** §7.3 internal read: warrantRecord(offenseUuid) — fresh load or null. */
+    public WarrantRec warrantRecord(String offenseUuid) {
+        return sharedUp() ? warrants.byOffenseUuid(offenseUuid) : null;
+    }
+
+    /** Shard a warrant at ISSUE (§7.1): mint the offense's shared
+     *  identity if it has none, write the WarrantRec. False (and the
+     *  caller reverts the local issue) when the seam is on but the
+     *  write cannot land — no shadow warrant (JC-14). */
+    public boolean shardWarrant(OffenseRec o) {
+        if (!crossEnabled) return true;
+        if (!sharedUp()) return false;
+        if (o.offenseUuid == null || o.offenseUuid.isEmpty()) o.offenseUuid = UUID.randomUUID().toString();
+        WarrantRec existing = warrants.byOffenseUuid(o.offenseUuid);
+        if (existing != null) {
+            // §J15 fix J-3: a re-issue over an already-sharded warrant
+            // REFRESHES the standing record's bounty/warrantAt through
+            // the revision-checked seam write — the shared figure is
+            // the one hunters are paid from, so leaving it stale would
+            // pay the old bounty on the far server. A settled/voided
+            // record has nothing standing to refresh.
+            if (!"WARRANT".equals(existing.status)) return true;
+            if (existing.bounty == o.bounty && existing.warrantAtMillis == o.warrantAtMillis) return true;
+            var mr = warrants.mutateWarrant(existing.recordUuid, existing.revision,
+                    fresh -> WarrantRules.refreshStanding(fresh, o.bounty, o.warrantAtMillis));
+            return mr.ok();
+        }
+        WarrantRec w = new WarrantRec();
+        w.recordUuid = UUID.randomUUID().toString();
+        w.offenseUuid = o.offenseUuid;
+        w.legacyOffenseId = o.id;
+        w.jurisdictionFaction = o.faction;
+        w.offenderKey = o.offenderKey;
+        w.offenderName = o.offenderName;
+        w.offenseId = o.offenseId;
+        w.status = "WARRANT";
+        w.bounty = o.bounty;
+        w.warrantAtMillis = o.warrantAtMillis;
+        w.originServer = serverId;
+        w.revision = 1;
+        w.writer = serverId;
+        return warrants.saveWarrant(w);
+    }
+
+    /** The escape twin: an escape bounty posts as a WarrantRec linked
+     *  to its custody record (§7.1/§8.5). Degraded seam = the escape
+     *  stands (a local custody fact) and no cross-server bounty posts. */
+    public void postEscapeWarrant(CustodyRec cu) {
+        if (!crossEnabled) return;
+        if (!sharedUp()) {
+            plugin.getLogger().warning("Justice §J15: escape bounty for " + cu.subjectName + " NOT posted cross-server — shared post unreachable (§9.6).");
+            return;
+        }
+        if (warrants.byOffenseUuid("escape:" + cu.id) != null) return;
+        WarrantRec w = new WarrantRec();
+        w.recordUuid = UUID.randomUUID().toString();
+        w.offenseUuid = "escape:" + cu.id;
+        w.jurisdictionFaction = cu.holderFaction;
+        w.offenderKey = cu.subjectKey;
+        w.offenderName = cu.subjectName;
+        w.offenseId = "escape";
+        w.status = "WARRANT";
+        w.bounty = cu.escapeBounty;
+        w.warrantAtMillis = System.currentTimeMillis();
+        w.originServer = serverId;
+        w.revision = 1;
+        w.writer = serverId;
+        w.escapeCustodyId = cu.id;
+        warrants.saveWarrant(w);
+    }
+
+    /** VOID (§7.1): the owner's structural revocation — pardon /
+     *  amnesty / wrongful-conviction answers route here. A voided
+     *  warrant is void on the far server at its next fresh read.
+     *  §J15 fix J-2: returns FALSE when the void did NOT happen —
+     *  above all when the seam is down, where the pre-fix code
+     *  returned silently and the pardon/amnesty proceeded as if the
+     *  warrant were gone while it still stood claimable cross-server.
+     *  The failure is logged here and reported by the caller. True
+     *  when the warrant is void, already settled, or was never
+     *  sharded (nothing stands to void). */
+    public boolean voidSharedWarrant(OffenseRec o) {
+        if (!crossEnabled || o == null || o.offenseUuid == null || o.offenseUuid.isEmpty()) return true;
+        String refusal = WarrantRules.voidRefusal(crossEnabled, sharedUp(), true);
+        if (!refusal.isEmpty()) {
+            plugin.getLogger().warning("Justice §J15: warrant VOID for offense " + o.id + " REFUSED — " + refusal);
+            return false;
+        }
+        WarrantRec w = warrants.byOffenseUuid(o.offenseUuid);
+        if (w == null) return true;
+        if (!WarrantRules.voidAllowed(w, serverId)) {
+            if (!"WARRANT".equals(w.status)) return true; // already settled — nothing stands
+            plugin.getLogger().warning("Justice §J15: warrant VOID for offense " + o.id
+                    + " REFUSED — VOID is the owner server's write (" + w.originServer + "), this is " + serverId + ".");
+            return false;
+        }
+        var mr = warrants.mutateWarrant(w.recordUuid, w.revision, fresh -> {
+            if (!"WARRANT".equals(fresh.status)) return "already settled";
+            fresh.status = "VOIDED";
+            fresh.bounty = 0;
+            return "";
+        });
+        if (!mr.ok()) plugin.getLogger().warning("Justice §J15: warrant VOID for offense " + o.id + " FAILED — " + mr.refusal());
+        return mr.ok();
     }
 
     public JusticeData data() { return data; }
@@ -392,6 +583,51 @@ public final class JusticeManager {
         return code;
     }
 
+    // ------------------------------------------------------------------
+    // §J16: read-only law reads (published seam — see LawRead)
+    // ------------------------------------------------------------------
+
+    /**
+     * §J16 READ-ONLY: is offenseId's article enacted and in force in
+     * this faction's law code right now? Reads the STORED code via
+     * data.lawCodeOf — never the get-or-create lawCodeOf above — so a
+     * read creates no code, seeds no defaults and saves nothing; a
+     * faction Justice has no code for reads as enacting nothing.
+     */
+    public boolean lawArticleEnacted(UUID factionId, String offenseId) {
+        return lawArticleEnactedAt(factionId, offenseId, System.currentTimeMillis());
+    }
+
+    /** §J16 READ-ONLY: as {@link #lawArticleEnacted}, judged at atMillis (no retroactivity, §J2). */
+    public boolean lawArticleEnactedAt(UUID factionId, String offenseId, long atMillis) {
+        return LawRead.articleEnacted(data.lawCodeOf(factionId), offenseId, atMillis);
+    }
+
+    /**
+     * §J16 READ-ONLY (Sorcery §6.2, Forbidden Working): is a working of
+     * spellFamily banned in this faction's territory right now — the
+     * blanket "forbidden-working" article, or a family-specific
+     * "forbidden-working:<family>" article? A null/blank family queries
+     * the blanket article only.
+     */
+    public boolean forbidsWorking(UUID factionId, String spellFamily) {
+        return LawRead.forbidsWorking(data.lawCodeOf(factionId), spellFamily, System.currentTimeMillis());
+    }
+
+    /**
+     * §J16 READ-ONLY (Sorcery §6.2, Harboring a Corrupted Church): has
+     * this faction banned corrupted churches in its territory — the
+     * boolean Sorcery's OffenseLogic.isHarboring verdict takes?
+     */
+    public boolean bansCorruptedChurches(UUID factionId) {
+        return LawRead.corruptedChurchesBanned(data.lawCodeOf(factionId), System.currentTimeMillis());
+    }
+
+    /** §J16 READ-ONLY: the spell families this faction's code expressly bans (sorted; blanket article not listed). */
+    public Set<String> bannedSpellFamilies(UUID factionId) {
+        return LawRead.bannedSpellFamilies(data.lawCodeOf(factionId), System.currentTimeMillis());
+    }
+
     /**
      * §J2 constitutional greying, EXPLAINED: "" when the article may
      * be enabled, else the human reason it may not. Republics cannot
@@ -580,6 +816,13 @@ public final class JusticeManager {
             o.warrantAtMillis = now;
         }
         data.offenses.add(o);
+        // §J15: a warrant is BORN shared — if the seam is on and the
+        // shard cannot land, the warrant does not issue (the offense
+        // stands OPEN; no shadow warrant, JC-14).
+        if ("WARRANT".equals(o.status) && crossEnabled && !shardWarrant(o)) {
+            o.status = "OPEN"; o.bounty = 0; o.warrantAtMillis = 0;
+            plugin.getLogger().warning("Justice §J15: warrant on " + o.id + " NOT issued — shared post unreachable (§9.6).");
+        }
         ledger(factionId, "OFFENSE", offenderName + " — " + LawMath.label(id) + " (" + a.severity
                 + "), evidence " + ev + ", status " + o.status + " [recorded by " + actorName + "]");
         if ("murder-of-civilian".equals(id))
@@ -629,9 +872,17 @@ public final class JusticeManager {
         double threshold = cfg("evidence.warrant-threshold", 50);
         if (!JusticeMath.warrantIssuable(ev, threshold))
             return "Evidence " + ev + " is below the warrant threshold " + threshold + " — guards may watch, not arrest.";
+        // §J15 §9.6: enabled-but-unreachable refuses BEFORE any state change.
+        String degraded = WarrantRules.degradedRefusal(crossEnabled, sharedUp(), "warrant issue");
+        if (!degraded.isEmpty()) return degraded;
+        String prevStatus = o.status; double prevBounty = o.bounty; long prevAt = o.warrantAtMillis;
         o.status = "WARRANT";
         if (o.bounty <= 0) o.bounty = bountyFor(severityOfOffense(o));
         o.warrantAtMillis = System.currentTimeMillis();
+        if (crossEnabled && !shardWarrant(o)) {
+            o.status = prevStatus; o.bounty = prevBounty; o.warrantAtMillis = prevAt;
+            return "The shared warrant post refused the issue (§J15) — the warrant was NOT posted.";
+        }
         ledger(o.faction, "WARRANT", "Warrant issued on " + o.offenderName + " (" + LawMath.label(o.offenseId)
                 + "), bounty " + o.bounty + " [by " + actorName + "]");
         save();
@@ -650,6 +901,35 @@ public final class JusticeManager {
     public String arrest(String offenseRecId, Player arrester) {
         OffenseRec o = data.offenseById(offenseRecId);
         if (o == null) return "No such offense record.";
+        // §J15 §7.2: a sharded warrant is judged from the FRESH shared
+        // record — never the local snapshot (pin 16) — and the CLAIM
+        // settlement (one revision-checked write) lands BEFORE any
+        // payment or custody: only the server that lands it pays.
+        if (crossEnabled && (o.sharedView || (o.offenseUuid != null && !o.offenseUuid.isEmpty()))) {
+            if (!sharedUp()) return "The shared warrant post is unreachable (§J15) — this arrest cannot be judged honestly right now.";
+            WarrantRec w = warrants.byOffenseUuid(o.offenseUuid);
+            if (w == null) return "That offense's shared warrant record cannot be read (§J15) — the arrest is refused rather than judged from a local snapshot.";
+            FactionsHook.FactionInfo jur0 = factions.byId(o.faction);
+            boolean authority0 = isAuthority(jur0, arrester.getUniqueId());
+            if (!WarrantRules.claimActionable(w, authority0)) {
+                if ("VOIDED".equals(w.status)) return "That warrant was VOIDED by its jurisdiction — it pays nothing and arrests no one (§J15).";
+                if (!"WARRANT".equals(w.status)) return "That warrant was settled moments ago — " + w.settledBy + " on " + w.settledServer + " (§J15).";
+                return "No warrant on " + o.offenderName + ", and you hold no authority in " + nameOf(o.faction) + " — that arrest would itself be actionable.";
+            }
+            if ("WARRANT".equals(w.status)) {
+                double postedBounty = w.bounty;
+                String hunterKey = arrester.getUniqueId().toString();
+                var mr = warrants.mutateWarrant(w.recordUuid, w.revision, fresh ->
+                        WarrantRules.applyClaim(fresh, hunterKey, serverId, true, System.currentTimeMillis()));
+                if (!mr.ok()) return mr.refusal().isEmpty()
+                        ? "That warrant was settled moments ago (§J15)." : mr.refusal();
+                // The settlement has landed; the shipped body below now
+                // runs custody + payment LOCALLY (§7.2 step 5), reading
+                // the warrant's figures through the offense view.
+                o.status = "WARRANT";
+                o.bounty = postedBounty;
+            }
+        }
         if ("DOCKETED".equals(o.status) || "CLOSED".equals(o.status)) return "That offense is already " + o.status.toLowerCase(Locale.ROOT) + ".";
         FactionsHook.FactionInfo jur = factions.byId(o.faction);
         boolean hadWarrant = "WARRANT".equals(o.status);
@@ -724,7 +1004,28 @@ public final class JusticeManager {
     public void onPlayerDeath(Player victim, Player killer) {
         if (victim == null || killer == null || killer.equals(victim)) return;
         String key = victim.getUniqueId().toString();
+        refreshSharedWarrants(); // §J15: the kill path judges fresh shared warrants
         for (OffenseRec o : new ArrayList<>(data.offenses)) {
+            // §J15: a sharded warrant settles DEAD through the shared
+            // write at half bounty; losing the race pays NOTHING.
+            if (crossEnabled && (o.sharedView || (o.offenseUuid != null && !o.offenseUuid.isEmpty()))) {
+                if (!key.equals(o.offenderKey)) continue;
+                if (!sharedUp()) return;
+                WarrantRec w = warrants.byOffenseUuid(o.offenseUuid);
+                if (w == null || !"WARRANT".equals(w.status)) continue;
+                FactionsHook.FactionInfo jurS = factions.byId(o.faction);
+                if (isMember(jurS, killer.getUniqueId())) continue;
+                double payAmt = WarrantRules.claimPayout(w, false);
+                var mr = warrants.mutateWarrant(w.recordUuid, w.revision, fresh ->
+                        WarrantRules.applyClaim(fresh, killer.getUniqueId().toString(), serverId, false, System.currentTimeMillis()));
+                if (!mr.ok()) return; // settled by the other server a moment ago — no second payment
+                double paidDead = payFromTreasury(o.faction, killer.getUniqueId(), payAmt);
+                ledger(o.faction, "BOUNTY", killer.getName() + " delivered " + o.offenderName
+                        + " dead — questions raised. Half bounty paid: " + paidDead + " (settled cross-server, §J15).");
+                if (!o.sharedView) { o.bounty = 0; o.status = "CLOSED"; }
+                save();
+                return;
+            }
             if (!key.equals(o.offenderKey) || !"WARRANT".equals(o.status)) continue;
             FactionsHook.FactionInfo jur = factions.byId(o.faction);
             if (isMember(jur, killer.getUniqueId())) continue; // their own guards killing their own warrant earns nothing
@@ -2710,14 +3011,23 @@ public final class JusticeManager {
         if (!"HELD".equals(cu.status)) return cu.subjectName + " is not held (" + cu.status + ").";
         CaseRec linked = cu.caseId == null || cu.caseId.isBlank() ? null : data.caseById(cu.caseId);
         boolean atrocity = linked != null && "murder-of-civilian".equals(linked.offenseId);
+        boolean voided = true;
+        if (linked != null && linked.offenseRecId != null && !linked.offenseRecId.isBlank()) {
+            OffenseRec lo = data.offenseById(linked.offenseRecId);
+            if (lo != null) voided = voidSharedWarrant(lo); // §J15: the pardon VOIDs the shared warrant
+        }
         cu.status = "RELEASED";
         ledger(cu.holderFaction, "PARDON", leader.getName() + " pardons " + cu.subjectName + ".");
+        if (!voided) // §J15 fix J-2: the failed void is on the record, never silent
+            ledger(cu.holderFaction, "PARDON_VOID_FAILED", "The shared warrant for " + cu.subjectName
+                    + " could NOT be voided — the shared post is unreachable; it still stands cross-server.");
         if (atrocity) {
             ledger(cu.holderFaction, "GRIEVANCE", "Pardoning " + cu.subjectName + ", held for the murder of a civilian, spikes grievance against " + nameOf(cu.holderFaction) + ".");
             annals(leader.getName() + " pardons " + cu.subjectName + " — held for the murder of a civilian. Grievance spikes.");
         }
         save();
-        return cu.subjectName + " pardoned and released." + (atrocity ? " The offense was public: grievance spikes, and the annals carry it." : "");
+        return cu.subjectName + " pardoned and released." + (atrocity ? " The offense was public: grievance spikes, and the annals carry it." : "")
+                + (!voided ? " WARNING: the shared warrant could NOT be voided (shared post unreachable) — it still stands cross-server until the void lands." : "");
     }
 
     /** General amnesty (leader only): MINOR/MODERATE custody walks, cases close FINAL as amnestied. A gazette event. */
@@ -2725,7 +3035,7 @@ public final class JusticeManager {
         FactionsHook.FactionInfo f = factions.factionOf(leader.getUniqueId());
         if (f == null) return "You hold no faction.";
         if (!isLeader(f, leader.getUniqueId())) return "A general amnesty is the leader's proclamation alone.";
-        int freed = 0;
+        int freed = 0, voidFailed = 0;
         for (CustodyRec cu : data.custodyHeldBy(f.id())) {
             if (!"HELD".equals(cu.status)) continue;
             CaseRec linked = cu.caseId == null || cu.caseId.isBlank() ? null : data.caseById(cu.caseId);
@@ -2733,6 +3043,10 @@ public final class JusticeManager {
             JusticeMath.Severity sev = severityOf(linked.severity);
             if (sev != JusticeMath.Severity.MINOR && sev != JusticeMath.Severity.MODERATE) continue;
             cu.status = "RELEASED";
+            if (linked.offenseRecId != null && !linked.offenseRecId.isBlank()) {
+                OffenseRec lo = data.offenseById(linked.offenseRecId);
+                if (lo != null && !voidSharedWarrant(lo)) voidFailed++; // §J15: amnesty VOIDs the shared warrant (J-2: failures counted + reported, never silent)
+            }
             linked.state = "FINAL";
             linked.sentenceKind = "NONE";
             linked.decidedBy = leader.getName() + " (amnesty)";
@@ -2740,9 +3054,12 @@ public final class JusticeManager {
             freed++;
         }
         ledger(f.id(), "AMNESTY", leader.getName() + " proclaims a general amnesty — " + freed + " minor/moderate prisoner(s) freed.");
+        if (voidFailed > 0) // §J15 fix J-2: failed voids are ledgered + reported, never silent
+            ledger(f.id(), "AMNESTY_VOID_FAILED", voidFailed + " shared warrant(s) could NOT be voided — the shared post is unreachable; they still stand cross-server.");
         annals(nameOf(f.id()) + " proclaims a GENERAL AMNESTY — " + freed + " prisoner(s) walk free.");
         save();
-        return "Amnesty proclaimed: " + freed + " minor/moderate prisoner(s) freed, their cases closed.";
+        return "Amnesty proclaimed: " + freed + " minor/moderate prisoner(s) freed, their cases closed."
+                + (voidFailed > 0 ? " WARNING: " + voidFailed + " shared warrant void(s) did NOT happen (shared post unreachable) — those warrants still stand cross-server." : "");
     }
 
     // ------------------------------------------------------------------
@@ -3094,7 +3411,10 @@ public final class JusticeManager {
                 + " (" + openCases + " awaiting, " + machine + " machine/review) | custody held " + held
                 + " | facilities " + facs + " | contracts " + contracts
                 + " | combat: " + combatPending + " demand(s) pending, " + combatScheduled + " bout(s) scheduled (§J14)"
-                + " | ledger " + data.ledger.size() + " lines, deaths ledger " + data.deathsLedger.size() + ".";
+                + " | ledger " + data.ledger.size() + " lines, deaths ledger " + data.deathsLedger.size()
+                + " | §J15 shared=" + (crossEnabled ? (sharedUp() ? "UP" : "DOWN-DEGRADED") : "disabled")
+                + " server=" + serverId
+                + (sharedUp() ? " sharedWarrants=" + this.warrants.scanWarrants().size() + " quarantined=" + this.warrants.quarantined() : "") + ".";
     }
 
     // ------------------------------------------------------------------
@@ -3335,6 +3655,11 @@ public final class JusticeManager {
                 o.status = "WARRANT";
                 o.bounty = bountyFor(severityOfOffense(o));
                 o.warrantAtMillis = System.currentTimeMillis();
+                // §J15: the promotion is an ISSUE — born shared or not at all (JC-14).
+                if (crossEnabled && !shardWarrant(o)) {
+                    o.status = "OPEN"; o.bounty = 0; o.warrantAtMillis = 0;
+                    continue;
+                }
                 ledger(o.faction, "WARRANT", "Cold case built to a warrant: " + o.offenderName
                         + " (" + LawMath.label(o.offenseId) + "), bounty " + o.bounty + ".");
             }
@@ -3524,6 +3849,7 @@ public final class JusticeManager {
             cu.escapeBounty = Math.round(ransomQuote(cu) * 0.5 * 100.0) / 100.0;
             ledger(cu.holderFaction, "ESCAPE", cu.subjectName + " walked out through a bribed door. Escape bounty posted: " + cu.escapeBounty + ".");
             annals(cu.subjectName + " escapes from " + nameOf(cu.holderFaction) + " — a guard was bought. The captor funds the bounty: " + cu.escapeBounty + ".");
+            postEscapeWarrant(cu); // §J15: the escape bounty posts to the shared warrant store
             return true;
         }
 
@@ -3552,6 +3878,7 @@ public final class JusticeManager {
             cu.escapeBounty = Math.round(ransomQuote(cu) * 0.5 * 100.0) / 100.0;
             ledger(cu.holderFaction, "ESCAPE", cu.subjectName + " ESCAPED. Captor-funded bounty posted: " + cu.escapeBounty + ".");
             annals(cu.subjectName + " escapes from " + nameOf(cu.holderFaction) + ". The captor funds the bounty on their own escapee: " + cu.escapeBounty + ".");
+            postEscapeWarrant(cu); // §J15
             return true;
         }
         return false;
@@ -3594,6 +3921,7 @@ public final class JusticeManager {
                     if (ThreadLocalRandom.current().nextDouble() < 0.25) {
                         cu.status = "ESCAPED";
                         cu.escapeBounty = Math.round(ransomQuote(cu) * 0.5 * 100.0) / 100.0;
+                        postEscapeWarrant(cu); // §J15: riot escapees are wanted on both servers
                         escaped++;
                     }
                 }

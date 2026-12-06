@@ -35,6 +35,10 @@ import java.util.UUID;
  * deliberately stay String/UUID/boolean):
  *   recordOffense, hasWarrant, custodyStatusOf, isImprisoned,
  *   docketExternalCase, companyMaySentence.
+ * 1.1.11 adds the §J16 READ-ONLY law-read API (additive; the shipped
+ * signatures above are unchanged):
+ *   lawArticleEnacted, forbiddenWorkingEnacted,
+ *   corruptedChurchesBanned, bannedSpellFamilies.
  * Phase 9's purges, coups and courts-martial sentence INTO this module
  * through docketExternalCase + the normal court flow (§J10).
  *
@@ -115,12 +119,22 @@ public final class ArgutusJustice extends JavaPlugin {
         return rec == null ? "" : rec.id;
     }
 
-    /** True when the subject carries an active warrant anywhere. */
+    /** True when the subject carries an active warrant anywhere.
+     *  §J15: with the seam on, the answer comes from the FRESH shared
+     *  warrant scan — a warrant issued by EITHER server's Justice
+     *  counts, and a settled/voided one stops counting at the write. */
     public boolean hasWarrant(String offenderKey) {
         if (manager == null || offenderKey == null) return false;
-        for (OffenseRec o : manager.data().offenses)
-            if (o.offenderKey.equals(offenderKey) && "WARRANT".equals(o.status)) return true;
-        return false;
+        return manager.hasWarrant(offenderKey);
+    }
+
+    /** §J15 read for sibling consumers: the shared warrant record for
+     *  an offenseUuid (fresh load), or "" when none. Additive — the
+     *  shipped API signatures above are unchanged. */
+    public String warrantStatusOf(String offenseUuid) {
+        if (manager == null || offenseUuid == null) return "";
+        var w = manager.warrantRecord(offenseUuid);
+        return w == null ? "" : w.status;
     }
 
     /** The subject's active custody status (HELD/ESCAPED/...), or "" when not held. */
@@ -148,4 +162,60 @@ public final class ArgutusJustice extends JavaPlugin {
 
     /** HARD LINE (§J13): a company holds bodies, it never judges. Always false, by tested invariant. */
     public boolean companyMaySentence() { return JusticeMath.companyMaySentence(); }
+
+    // ---------------------------------------------------------- §J16 law-read API (read-only)
+
+    /**
+     * §J16 READ-ONLY: is offenseId's article enacted and in force in
+     * the faction's law code right now? False for an unknown faction
+     * UUID, a faction with no stored code, a lawPending (unreviewed)
+     * code, a disabled/absent article, or an article whose enactment
+     * delay has not yet passed. Never creates a law code.
+     */
+    public boolean lawArticleEnacted(String factionUuid, String offenseId) {
+        if (manager == null || factionUuid == null) return false;
+        UUID faction;
+        try { faction = UUID.fromString(factionUuid); } catch (IllegalArgumentException e) { return false; }
+        return manager.lawArticleEnacted(faction, offenseId);
+    }
+
+    /**
+     * §J16 READ-ONLY (Sorcery §6.2, Forbidden Working): is a sorcery
+     * working of spellFamily banned in this faction's territory —
+     * its blanket "forbidden-working" article, or a family-specific
+     * "forbidden-working:<family>" article, is enacted and in force.
+     * A null/blank spellFamily queries the blanket article only.
+     */
+    public boolean forbiddenWorkingEnacted(String factionUuid, String spellFamily) {
+        if (manager == null || factionUuid == null) return false;
+        UUID faction;
+        try { faction = UUID.fromString(factionUuid); } catch (IllegalArgumentException e) { return false; }
+        return manager.forbidsWorking(faction, spellFamily);
+    }
+
+    /**
+     * §J16 READ-ONLY (Sorcery §6.2, Harboring a Corrupted Church):
+     * has this faction banned corrupted churches in its territory
+     * (its "harboring-corrupted-church" article is enacted and in
+     * force) — the boolean Sorcery's OffenseLogic.isHarboring takes.
+     */
+    public boolean corruptedChurchesBanned(String factionUuid) {
+        if (manager == null || factionUuid == null) return false;
+        UUID faction;
+        try { faction = UUID.fromString(factionUuid); } catch (IllegalArgumentException e) { return false; }
+        return manager.bansCorruptedChurches(faction);
+    }
+
+    /**
+     * §J16 READ-ONLY: the spell families this faction's code expressly
+     * bans, comma-joined, sorted (e.g. "combat,riftwork"), or "" when
+     * none. The blanket "forbidden-working" article is not a family
+     * and is never listed — read it via forbiddenWorkingEnacted.
+     */
+    public String bannedSpellFamilies(String factionUuid) {
+        if (manager == null || factionUuid == null) return "";
+        UUID faction;
+        try { faction = UUID.fromString(factionUuid); } catch (IllegalArgumentException e) { return ""; }
+        return String.join(",", manager.bannedSpellFamilies(faction));
+    }
 }
