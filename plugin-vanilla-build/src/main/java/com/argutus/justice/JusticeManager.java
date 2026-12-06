@@ -26,6 +26,7 @@ import com.argutus.justice.logic.WarrantRules;
 import com.argutus.justice.model.OffenseRec;
 import com.argutus.justice.model.WarrantRec;
 import com.argutus.justice.store.LawShardMigration;
+import com.argutus.justice.store.LawShardPaths;
 import com.argutus.justice.store.SharedLawCodes;
 import com.argutus.justice.store.SharedWarrants;
 import com.argutus.justice.model.OathRec;
@@ -241,21 +242,29 @@ public final class JusticeManager {
      * Letters-root warrant config is unset.
      */
     private void initLawShards() {
-        String dir = cfgS("laws.shared-dir", "shared/justice-laws");
-        if (dir == null || dir.isBlank()) dir = "shared/justice-laws";
-        java.nio.file.Path root = java.nio.file.Path.of(dir);
-        if (!root.isAbsolute())
-            root = plugin.getDataFolder().toPath().getParent().getParent().resolve(dir).normalize();
+        // §J17.1 (1.1.13): resolution + store boot live in the guarded,
+        // unit-tested LawShardPaths.open — it NEVER throws. (1.1.12
+        // resolved the relative default inline via
+        // dataFolder.toPath().getParent().getParent(), which NPE'd on
+        // Paper's RELATIVE data folder "plugins/ArgutusJustice" — its
+        // grandparent is null — and disabled the whole plugin on the
+        // live server, whose old config has no laws section at all.)
         String writer = serverId == null || serverId.isBlank() ? "local" : serverId;
-        lawShards = new SharedLawCodes(root, writer, cfgI("justice.cross-server.lock-stale-seconds", 30));
-        if (!lawShards.init()) {
-            plugin.getLogger().warning("Justice §J17: shared law dir unreachable at " + root
-                    + " — DEGRADED: law codes run LOCAL-only this boot (pre-1.1.12 behavior) and the shard migration retries next boot.");
-            return;
+        lawShards = LawShardPaths.open(plugin.getDataFolder().toPath(),
+                cfgS("laws.shared-dir", LawShardPaths.DEFAULT_DIR), writer,
+                cfgI("justice.cross-server.lock-stale-seconds", 30), plugin.getLogger());
+        if (lawShards == null) return; // degraded local-only; open() already logged the WARNING
+        plugin.getLogger().info("Justice §J17 law shards UP — writer=" + writer + ", laws-dir=" + lawShards.root());
+        try {
+            migrateLawCodesToShards();
+            refreshLawCodesFromShards();
+        } catch (Throwable t) {
+            // §J17.1: a shard failure must NEVER disable Justice — the
+            // whole init degrades to local-only with a loud WARNING.
+            lawShards = null;
+            plugin.getLogger().warning("Justice §J17: law-shard migration/refresh FAILED (" + t
+                    + ") — DEGRADED: law codes run LOCAL-only this boot (pre-1.1.12 behavior) and the shard migration retries next boot.");
         }
-        plugin.getLogger().info("Justice §J17 law shards UP — writer=" + writer + ", laws-dir=" + root);
-        migrateLawCodesToShards();
-        refreshLawCodesFromShards();
     }
 
     /**
