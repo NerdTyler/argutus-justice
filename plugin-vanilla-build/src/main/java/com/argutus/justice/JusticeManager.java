@@ -636,24 +636,91 @@ public final class JusticeManager {
         if (p != null) p.sendMessage("§6[Justice] §f" + message);
     }
 
-    /** Pay out of a faction treasury to a player's Vault balance, capped at what the treasury holds. */
+    // ---- 1.1.15 route-all-sinks helpers (Tyler: route all, no burned money) ----
+    /** Queue a payout/obligation loud; retried daily. source null = already debited. */
+    private void queuePayout(String kind, String target, double amount, UUID source, String reason) {
+        if (amount <= 0) return;
+        data.queuePayout(kind, target, amount, source == null ? "" : source.toString(), reason, today());
+        plugin.getLogger().warning("[Justice] PAYOUT QUEUED kind=" + kind + " target=" + target + " amount=" + amount
+                + " source=" + source + " reason=" + reason + " — retry daily, money is NOT burned.");
+        ledger(source, "PAYOUT-QUEUED", amount + " queued to " + kind + " " + target + " (" + reason + ").");
+    }
+    public double fundOf(String key) { return data.fundOf(key); }
+    static UUID citizenUuidOf(String key) {
+        if (key == null) return null;
+        String s = key.startsWith("npc:") ? key.substring(4) : key;
+        return parseUuid(s);
+    }
+    /** Credit a subject key (player vault / citizen purse); false = caller queues. */
+    private boolean creditSubject(String key, double amount) {
+        if (amount <= 0) return true;
+        if (isPlayerKey(key)) return vault.deposit(parseUuid(key), amount);
+        UUID cid = citizenUuidOf(key);
+        return cid != null && npcs.available() && npcs.depositCitizenPurse(cid, amount);
+    }
+    /** Daily retry: obligations debit their source first; held payouts just credit. */
+    public void retryPendingPayouts() {
+        if (data.pendingPayouts.isEmpty()) return;
+        java.util.List<String> keep = new java.util.ArrayList<>();
+        for (String line : data.pendingPayouts) {
+            String[] p = line.split("\\|", -1);
+            boolean done = false;
+            try {
+                double amt = Double.parseDouble(p[2]);
+                UUID source = p[3].isBlank() ? null : UUID.fromString(p[3]);
+                if (source != null && !factions.treasuryWithdraw(source, amt)) { keep.add(line); continue; }
+                done = switch (p[0]) {
+                    case "FACTION" -> factions.treasuryDeposit(UUID.fromString(p[1]), amt);
+                    case "PLAYER" -> vault.deposit(UUID.fromString(p[1]), amt);
+                    case "CITIZEN" -> npcs.available() && npcs.depositCitizenPurse(UUID.fromString(p[1]), amt);
+                    case "COMPANY" -> companies.treasuryDeposit(UUID.fromString(p[1]), amt);
+                    case "FUND" -> { data.creditFund(p[1], amt); yield true; }
+                    default -> false;
+                };
+                if (!done && source != null && !factions.treasuryDeposit(source, amt)) {
+                    // debit landed, credit+refund both failed: now HELD for target
+                    data.queuePayout(p[0], p[1], amt, "", p[4] + " (refund failed)", today());
+                    done = true; // replaced by the held entry above
+                }
+                if (done) plugin.getLogger().info("[Justice] queued payout settled: " + line);
+            } catch (RuntimeException e) { done = false; }
+            if (!done) keep.add(line);
+        }
+        data.pendingPayouts.clear(); data.pendingPayouts.addAll(keep);
+        if (!keep.isEmpty()) plugin.getLogger().warning("[Justice] " + keep.size() + " payout(s) still queued.");
+    }
+
+    /** Pay out of a faction treasury to a player's Vault balance, capped at what the treasury holds.
+     *  1.1.15: a failed vault credit QUEUES the amount for the player (loud), never burns it. */
     private double payFromTreasury(UUID factionId, UUID player, double amount) {
         if (factionId == null || player == null || amount <= 0) return 0;
         double pay = Math.min(amount, Math.max(0, factions.treasuryBalance(factionId)));
         if (pay <= 0) return 0;
         if (!factions.treasuryWithdraw(factionId, pay)) return 0;
-        vault.deposit(player, pay);
+        if (!vault.deposit(player, pay))
+            queuePayout("PLAYER", player.toString(), pay, null, "treasury payout vault credit failed");
         return pay;
     }
 
-    /** Move money faction-treasury -> faction-treasury, capped at the source balance. Returns what moved. */
+    /** Move money faction-treasury -> faction-treasury, capped at the source balance. Returns what moved.
+     *  1.1.15: failed destination credit refunds the source; failed refund queues. */
     private double moveTreasury(UUID from, UUID to, double amount) {
         if (from == null || to == null || amount <= 0) return 0;
         double pay = Math.min(amount, Math.max(0, factions.treasuryBalance(from)));
         if (pay <= 0) return 0;
         if (!factions.treasuryWithdraw(from, pay)) return 0;
-        factions.treasuryDeposit(to, pay);
+        if (!factions.treasuryDeposit(to, pay)) {
+            if (!factions.treasuryDeposit(from, pay))
+                queuePayout("FACTION", from.toString(), pay, null, "treasury move destination+refund failed");
+            return 0;
+        }
         return pay;
+    }
+    /** Checked treasury credit for money already debited from a payer: queue loud on failure. */
+    private void creditTreasuryOrQueue(UUID faction, double amount, String reason) {
+        if (amount <= 0) return;
+        if (faction == null || !factions.treasuryDeposit(faction, amount))
+            queuePayout("FACTION", String.valueOf(faction), amount, null, reason);
     }
 
     private JusticeMath.Severity severityOf(String severity) {
@@ -1497,17 +1564,39 @@ public final class JusticeManager {
         long now = System.currentTimeMillis();
         switch (k) {
             case "FINE", "RESTITUTION" -> {
-                if (isPlayerKey(c.accusedKey) && fine > 0) {
+                // 1.1.15 route-all-sinks: fines/restitution are ACTUALLY collected
+                // (player vault / citizen purse) and routed — RESTITUTION to the
+                // victim (accuser) when named, else the jurisdiction treasury;
+                // FINE to the jurisdiction treasury. Shortfall stays a debt;
+                // failed credits queue loud. No ledger-fiction.
+                double paid = 0;
+                if (fine > 0 && isPlayerKey(c.accusedKey)) {
                     UUID accused = parseUuid(c.accusedKey);
-                    double paid = Math.min(fine, Math.max(0, vault.balance(accused)));
-                    if (paid > 0 && vault.withdraw(accused, paid)) factions.treasuryDeposit(c.faction, paid);
-                    if (paid < fine) ledger(c.faction, "DEBT", c.accusedName + " owes " + (fine - paid)
-                            + " of a " + fine + " " + k.toLowerCase(Locale.ROOT) + " on case " + c.id + " (treasury shortfall recorded as debt).");
-                    ledger(c.faction, "SENTENCE", c.accusedName + " — " + k + " " + fine + " on case " + c.id
-                            + " (" + paid + " collected" + (k.equals("RESTITUTION") ? "; restitution held for the victim via the treasury" : "") + ").");
-                } else {
-                    ledger(c.faction, "SENTENCE", c.accusedName + " — " + k + " " + fine + " on case " + c.id + " (citizen fine, ledgered against the household).");
+                    double want = Math.min(fine, Math.max(0, vault.balance(accused)));
+                    if (want > 0 && vault.withdraw(accused, want)) paid = want;
+                } else if (fine > 0) {
+                    UUID cid = citizenUuidOf(c.accusedKey);
+                    if (cid != null && npcs.available()) {
+                        double want = Math.min(fine, Math.max(0, npcs.citizenPurse(cid)));
+                        if (want > 0 && npcs.withdrawCitizenPurse(cid, want)) paid = want;
+                    }
                 }
+                String recipient;
+                if (paid > 0 && k.equals("RESTITUTION") && c.accuserKey != null && !c.accuserKey.isBlank()
+                        && !c.accuserKey.equals(c.accusedKey)) {
+                    if (!creditSubject(c.accuserKey, paid))
+                        queuePayout(isPlayerKey(c.accuserKey) ? "PLAYER" : "CITIZEN",
+                                String.valueOf(isPlayerKey(c.accuserKey) ? parseUuid(c.accuserKey) : citizenUuidOf(c.accuserKey)),
+                                paid, null, "restitution to victim credit failed, case " + c.id);
+                    recipient = "victim " + (c.accuserName == null || c.accuserName.isBlank() ? c.accuserKey : c.accuserName);
+                } else {
+                    if (paid > 0) creditTreasuryOrQueue(c.faction, paid, k.toLowerCase(Locale.ROOT) + " treasury credit failed, case " + c.id);
+                    recipient = nameOf(c.faction) + " treasury";
+                }
+                if (paid < fine) ledger(c.faction, "DEBT", c.accusedName + " owes " + (fine - paid)
+                        + " of a " + fine + " " + k.toLowerCase(Locale.ROOT) + " on case " + c.id + " (shortfall recorded as debt).");
+                ledger(c.faction, "SENTENCE", c.accusedName + " — " + k + " " + fine + " on case " + c.id
+                        + " (" + paid + " collected, paid to " + recipient + ").");
                 releaseLinkedCustody(c, "RELEASED");
             }
             case "JAIL", "LABOR" -> applyCustodySentence(c, k, termDays, termMinutes);
@@ -2211,7 +2300,13 @@ public final class JusticeManager {
         if (b.bondPosted >= amount) return "The bond is already posted (" + b.bondPosted + ").";
         if (vault.balance(payer.getUniqueId()) < amount || !vault.withdraw(payer.getUniqueId(), amount))
             return "You cannot post the " + amount + " bond — money buys the finest champions in the world, but the bond comes first (§J14.2).";
-        factions.treasuryDeposit(c.faction, amount);
+        if (!factions.treasuryDeposit(c.faction, amount)) {
+            // 1.1.15: escrow credit failed — refund the payer, queue loud if that fails.
+            if (!vault.deposit(payer.getUniqueId(), amount))
+                queuePayout("PLAYER", payer.getUniqueId().toString(), amount, null, "combat bond escrow+refund failed");
+            save();
+            return "The bond escrow could not be credited — your " + amount + " was refunded (or queued loud).";
+        }
         b.bondPosted = amount;
         ledger(c.faction, "COMBAT", c.accusedName + " posts the combat bond of " + amount + " on bout " + b.id + " (Oligarchy restriction, §J14.2).");
         save();
@@ -2486,8 +2581,24 @@ public final class JusticeManager {
             return;
         }
         deathLedger(b.faction, loserName, "death-in-ordeal (case " + b.caseId + ", bout " + b.id + ")");
+        // 1.1.15: honor compensation ACTUALLY PAID by the fielding faction to
+        // the champion's household purse (heir fund; citizen purse if it still
+        // answers). Treasury shortfall queues as an obligation — never fiction.
+        double comp = cfg("trial-by-combat.champion-death-compensation", 250);
+        double compPaid = 0;
+        if (comp > 0) {
+            double avail = Math.min(comp, Math.max(0, factions.treasuryBalance(b.faction)));
+            if (avail > 0 && factions.treasuryWithdraw(b.faction, avail)) {
+                compPaid = avail;
+                if (!creditSubject(loserKey, avail)) data.creditFund("heir:" + loserKey, avail);
+            }
+            if (compPaid < comp)
+                queuePayout("FUND", "heir:" + loserKey, comp - compPaid, b.faction,
+                        "champion death compensation shortfall, bout " + b.id);
+        }
         ledger(b.faction, "COMBAT", loserName + " DIES in the ordeal (bout " + b.id + ") — death-in-ordeal. Honor compensation of "
-                + cfg("trial-by-combat.champion-death-compensation", 250) + " is owed to the household by the faction that fielded them (§J14.4, the weregild pattern).");
+                + comp + " PAID to the household by " + nameOf(b.faction) + " (" + compPaid + " now"
+                + (compPaid < comp ? ", remainder queued" : "") + "; §J14.4, the weregild pattern).");
         annals(loserName + " dies in trial by combat in " + nameOf(b.faction) + " — the ordeal claims its price.");
     }
 
@@ -2991,7 +3102,12 @@ public final class JusticeManager {
         if (vault.balance(payer.getUniqueId()) < quote)
             return "Ransom for " + cu.subjectName + " is " + quote + " — you hold " + vault.balance(payer.getUniqueId()) + ".";
         if (!vault.withdraw(payer.getUniqueId(), quote)) return "The ransom payment failed.";
-        factions.treasuryDeposit(cu.holderFaction, quote);
+        if (!factions.treasuryDeposit(cu.holderFaction, quote)) {
+            if (!vault.deposit(payer.getUniqueId(), quote))
+                queuePayout("PLAYER", payer.getUniqueId().toString(), quote, null, "ransom treasury credit+refund failed");
+            save();
+            return "The holder's treasury could not be credited — ransom refunded (or queued loud); " + cu.subjectName + " is still held.";
+        }
         cu.status = "RANSOMED";
         cu.ransomPaid = quote;
         ledger(cu.holderFaction, "RANSOM", cu.subjectName + " ransomed for " + quote + " by " + payer.getName() + ".");
@@ -3042,7 +3158,12 @@ public final class JusticeManager {
         if (vault.balance(payer.getUniqueId()) < quote)
             return "Commutation for " + cu.subjectName + " is " + quote + " — you hold " + vault.balance(payer.getUniqueId()) + ".";
         if (quote > 0 && !vault.withdraw(payer.getUniqueId(), quote)) return "The commutation payment failed.";
-        if (quote > 0) factions.treasuryDeposit(cu.holderFaction, quote);
+        if (quote > 0 && !factions.treasuryDeposit(cu.holderFaction, quote)) {
+            if (!vault.deposit(payer.getUniqueId(), quote))
+                queuePayout("PLAYER", payer.getUniqueId().toString(), quote, null, "commutation treasury credit+refund failed");
+            save();
+            return "The holder's treasury could not be credited — commutation refunded (or queued loud); the term stands.";
+        }
         cu.status = "RELEASED";
         String line = cu.subjectName + "'s term was commuted for " + quote + " paid to " + nameOf(cu.holderFaction) + " by " + payer.getName() + ".";
         ledger(cu.holderFaction, "COMMUTATION", line);
@@ -3099,10 +3220,12 @@ public final class JusticeManager {
                 cfg("prisons.guard-wage-satisfaction", 0.5), false, govOf(cu.holderFaction), roll);
         if (accepted) {
             if (!vault.withdraw(prisoner.getUniqueId(), amount)) return "The payment failed — the guard keeps his hands clean.";
+            // 1.1.15: the bribe lands in the facility guard purse, never burned.
+            data.creditFund("guard:" + (f != null ? f.id : cu.holderFaction), amount);
             cu.escapeMethod = "BRIBE";
             cu.escapeProgress = 100;
             if (f != null) f.corruption = Math.min(1.0, f.corruption + 0.2);
-            ledger(cu.holderFaction, "BRIBERY", cu.subjectName + " bribed a guard (" + amount + ") — the door opens at shift change.");
+            ledger(cu.holderFaction, "BRIBERY", cu.subjectName + " bribed a guard (" + amount + ", paid into the guard purse) — the door opens at shift change.");
             save();
             return "The guard looks away. You walk at the next shift change — the money is gone either way.";
         }
@@ -3125,11 +3248,12 @@ public final class JusticeManager {
         double cost = cfg("prisons.audit-cost", 100);
         if (factions.treasuryBalance(who) < cost || !factions.treasuryWithdraw(who, cost))
             return "An audit costs " + cost + " from the treasury — " + nameOf(who) + " cannot cover it.";
+        data.creditFund("auditors:" + who, cost); // 1.1.15: auditors are paid, never burned
         f.corruption = 0;
         f.lastAuditDay = today();
-        ledger(who, "AUDIT", actor.getName() + " audited facility " + f.id + " — corruption reset, guard morale dips.");
+        ledger(who, "AUDIT", actor.getName() + " audited facility " + f.id + " — corruption reset, guard morale dips. Audit fee " + cost + " paid to the auditors' fund.");
         save();
-        return "Facility " + f.id + " audited: corruption reset to 0. The guards stand a little straighter, and like it a little less.";
+        return "Facility " + f.id + " audited: corruption reset to 0 (fee paid to the auditors). The guards stand a little straighter, and like it a little less.";
     }
 
     /**
@@ -3157,9 +3281,11 @@ public final class JusticeManager {
                 double cost = cfg("prisons.food-price-per-prisoner-day", 6) * held.size() * 2;
                 if (cost > 0 && (factions.treasuryBalance(who) < cost || !factions.treasuryWithdraw(who, cost)))
                     return "Feeding " + held.size() + " prisoners costs " + cost + " — the treasury cannot cover it.";
+                // 1.1.15: food seller = the jurisdiction works fund (documented recipient).
+                if (cost > 0) data.creditFund("works:" + who, cost);
                 f.riotPressure = 0;
                 f.fedToday = true;
-                ledger(who, "RIOT", "Riot at " + f.id + " suppressed by FEEDING (" + cost + " spent).");
+                ledger(who, "RIOT", "Riot at " + f.id + " suppressed by FEEDING (" + cost + " paid to the jurisdiction works fund, the food seller).");
                 save();
                 return "The prisoners are fed. The riot dies with full bellies.";
             }
@@ -3353,7 +3479,17 @@ public final class JusticeManager {
             case "PAYMENT" -> {
                 if (origin == null) return "PAYMENT needs the petitioner's home faction treasury — none is recorded.";
                 double moved = moveTreasury(origin, cu.holderFaction, p.amount);
-                if (moved < p.amount) return nameOf(origin) + "'s treasury could only cover " + moved + " of " + p.amount + " — the deal fails.";
+                if (moved < p.amount) {
+                    // 1.1.15: a refused deal refunds the partial take in full.
+                    if (moved > 0) {
+                        double back = moveTreasury(cu.holderFaction, origin, moved);
+                        if (back < moved) queuePayout("FACTION", origin.toString(), moved - back, cu.holderFaction,
+                                "petition partial-take refund shortfall");
+                    }
+                    save();
+                    return nameOf(origin) + "'s treasury could only cover " + moved + " of " + p.amount
+                            + " — the deal fails and the partial payment was refunded.";
+                }
                 cu.status = "RANSOMED";
                 cu.ransomPaid = p.amount;
                 p.status = "ACCEPTED";
@@ -3828,6 +3964,7 @@ public final class JusticeManager {
         // too — the daily cycle is the guaranteed later caller if the
         // retry driver's window passed with a hook still down.
         if (!data.catchUpDone) catchUp();
+        retryPendingPayouts(); // 1.1.15: queued credits/obligations retry daily
         importNpcsRecords();
         dailyColdCases();
         dailyCombat();
@@ -3992,8 +4129,22 @@ public final class JusticeManager {
                 if (today > cu.termEndDay) {
                     double comp = JusticeMath.overholdingCompensation(today, cu.termEndDay,
                             cfg("prisons.overholding-compensation-per-day", 25));
+                    // 1.1.15: citizen compensation ACTUALLY PAID to the citizen purse.
+                    double paidComp = 0;
+                    if (comp > 0) {
+                        double avail = Math.min(comp, Math.max(0, factions.treasuryBalance(cu.holderFaction)));
+                        if (avail > 0 && factions.treasuryWithdraw(cu.holderFaction, avail)) {
+                            paidComp = avail;
+                            if (!creditSubject(cu.subjectKey, avail))
+                                queuePayout("CITIZEN", String.valueOf(citizenUuidOf(cu.subjectKey)), avail, null,
+                                        "citizen overholding compensation purse credit failed");
+                        }
+                        if (paidComp < comp)
+                            queuePayout("CITIZEN", String.valueOf(citizenUuidOf(cu.subjectKey)), comp - paidComp,
+                                    cu.holderFaction, "citizen overholding compensation shortfall");
+                    }
                     ledger(cu.holderFaction, "OVERHOLDING", cu.subjectName + " was held " + (today - cu.termEndDay)
-                            + " day(s) past term — the OPERATOR owes " + comp + " compensation (citizen: ledger credit).");
+                            + " day(s) past term — the OPERATOR paid " + paidComp + " of " + comp + " compensation to the citizen's purse.");
                 }
                 cu.status = "RELEASED";
                 ledger(cu.holderFaction, "RELEASE", cu.subjectName + "'s term is complete — released on time, automatically.");
@@ -4098,8 +4249,11 @@ public final class JusticeManager {
                 double cost = cfg("prisons.food-price-per-prisoner-day", 6) * heldN;
                 if (heldN > 0 && operator != null && factions.treasuryBalance(operator) >= cost
                         && factions.treasuryWithdraw(operator, cost)) {
+                    // 1.1.15: seller = jurisdiction works fund (documented recipient).
+                    data.creditFund("works:" + operator, cost);
                     f.fedToday = true;
-                    ledger(operator, "FOOD", "Facility " + f.id + " food purchase: " + cost + " for " + heldN + " prisoner(s) — bought before the chest ran dry.");
+                    ledger(operator, "FOOD", "Facility " + f.id + " food purchase: " + cost + " for " + heldN
+                            + " prisoner(s) — paid to the jurisdiction works fund (food seller), bought before the chest ran dry.");
                 } else if (heldN > 0) {
                     f.fedToday = false;
                     ledger(operator != null ? operator : ctFallbackUuid(f),
@@ -4135,6 +4289,24 @@ public final class JusticeManager {
             } else if (f.clientFaction != null) {
                 int pool = npcs.available() ? Math.max(0, npcs.citizensOf(f.clientFaction) / 3) : 0;
                 f.guardsAssigned = Math.min(required, pool);
+            }
+
+            // 1.1.15: guard wages ACTUALLY PAID — operator treasury -> facility
+            // guard purse, guardsAssigned x prisons.guard-wage. Shortfall queues
+            // as an obligation (loud), never silently unpaid.
+            if (operator != null && f.guardsAssigned > 0) {
+                double wages = cfg("prisons.guard-wage", 20) * f.guardsAssigned;
+                double avail = Math.min(wages, Math.max(0, factions.treasuryBalance(operator)));
+                double paidWages = 0;
+                if (avail > 0 && factions.treasuryWithdraw(operator, avail)) {
+                    paidWages = avail;
+                    data.creditFund("guard:" + f.id, avail);
+                }
+                if (paidWages < wages)
+                    queuePayout("FUND", "guard:" + f.id, wages - paidWages, operator,
+                            "guard wages shortfall facility " + f.id);
+                else ledger(operator, "WAGES", "Facility " + f.id + " guard wages: " + wages
+                        + " paid to the guard purse (" + f.guardsAssigned + " guard(s)).");
             }
 
             // Alertness decays over weeks (§J6).
@@ -4202,9 +4374,28 @@ public final class JusticeManager {
             if (held > 0) {
                 double amount = ct.perDiem * held;
                 if (factions.treasuryWithdraw(ct.factionId, amount)) {
-                    companies.treasuryDeposit(ct.companyId, amount);
+                    // 1.1.15: private.labor-revenue-share WIRED — labor prisoners'
+                    // output (valued at their per-diem) splits: share back to the
+                    // sentencing/client faction, remainder to the company.
+                    // Debit == credits exactly; failed credits queue loud.
+                    int laborHeld = 0;
+                    for (FacilityRec fac : data.facilities) {
+                        if (!"COMPANY".equals(fac.operatorKind) || !ct.companyId.equals(fac.ownerId)) continue;
+                        if (ct.factionId != null && !ct.factionId.equals(fac.clientFaction)) continue;
+                        for (CustodyRec cu : heldByFacility.getOrDefault(fac.id, List.of())) if (cu.labor) laborHeld++;
+                    }
+                    double share = Math.round(ct.perDiem * laborHeld
+                            * Math.max(0, Math.min(1, cfg("private.labor-revenue-share", 0.25))) * 100.0) / 100.0;
+                    double toCompany = amount - share;
+                    if (toCompany > 0 && !companies.treasuryDeposit(ct.companyId, toCompany))
+                        queuePayout("COMPANY", ct.companyId.toString(), toCompany, null,
+                                "contract per-diem company credit failed, contract " + ct.id);
+                    if (share > 0) creditTreasuryOrQueue(ct.factionId, share,
+                            "labor revenue share credit failed, contract " + ct.id);
                     ledger(ct.factionId, "CONTRACT", "Contract " + ct.id + " per-diem billed: " + amount
-                            + " for " + held + " prisoner(s) held by " + ct.companyName + ".");
+                            + " for " + held + " prisoner(s) held by " + ct.companyName
+                            + " (" + toCompany + " to the company"
+                            + (share > 0 ? ", " + share + " labor revenue share to " + nameOf(ct.factionId) : "") + ").");
                 } else {
                     ct.status = "CURE";
                     ledger(ct.factionId, "CONTRACT", "Contract " + ct.id + ": " + nameOf(ct.factionId)

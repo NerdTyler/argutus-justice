@@ -53,6 +53,27 @@ public final class JusticeData {
     public final List<String> deathsLedger = new ArrayList<>();
     public final List<String> importedKeys = new ArrayList<>();
     public final Map<String, Integer> oathBreaks = new LinkedHashMap<>();
+    /** 1.1.15 route-all-sinks: named justice purses — "works:<factionUuid>"
+     *  (jurisdiction works fund, the documented prison-food seller),
+     *  "auditors:<factionUuid>", "guard:<facilityId>" (guard purse),
+     *  "heir:<subjectKey>" (champion household). Additive. */
+    public final Map<String, Double> justiceFunds = new LinkedHashMap<>();
+    /** 1.1.15: queued payouts/obligations — "kind|target|amount|source|reason|day".
+     *  kind FACTION|PLAYER|CITIZEN|COMPANY|FUND. source="" = already debited,
+     *  held for the target; source=<factionUuid> = obligation, debit it first
+     *  on retry. Retried daily; never a silent burn. */
+    public final List<String> pendingPayouts = new ArrayList<>();
+
+    public double fundOf(String key) { return justiceFunds.getOrDefault(key, 0.0); }
+    public void creditFund(String key, double amount) {
+        if (key == null || amount <= 0) return;
+        justiceFunds.merge(key, amount, Double::sum);
+    }
+    public void queuePayout(String kind, String target, double amount, String source, String reason, long day) {
+        if (amount <= 0) return;
+        pendingPayouts.add(kind + "|" + target + "|" + amount + "|" + (source == null ? "" : source)
+                + "|" + String.valueOf(reason).replace('|','/') + "|" + day);
+    }
 
     public String lastDailyDate = "";
     public boolean catchUpDone;
@@ -238,6 +259,8 @@ public final class JusticeData {
         m.put("deathsLedger", new ArrayList<>(deathsLedger));
         m.put("importedKeys", new ArrayList<>(importedKeys));
         m.put("oathBreaks", new LinkedHashMap<>(oathBreaks));
+        m.put("justiceFunds", new LinkedHashMap<>(justiceFunds));
+        m.put("pendingPayouts", new ArrayList<>(pendingPayouts));
         m.put("lastDailyDate", lastDailyDate);
         m.put("catchUpDone", catchUpDone);
         m.put("lawShardsMigrated", lawShardsMigrated);
@@ -272,6 +295,9 @@ public final class JusticeData {
         strList(m.get("importedKeys"), d.importedKeys);
         if (m.get("oathBreaks") instanceof Map<?, ?> map) for (var e : map.entrySet())
             if (e.getValue() instanceof Number n) d.oathBreaks.put(String.valueOf(e.getKey()), n.intValue());
+        if (m.get("justiceFunds") instanceof Map<?, ?> map) for (var e : map.entrySet())
+            if (e.getValue() instanceof Number n) d.justiceFunds.put(String.valueOf(e.getKey()), n.doubleValue());
+        strList(m.get("pendingPayouts"), d.pendingPayouts);
         d.lastDailyDate = m.get("lastDailyDate") == null ? "" : String.valueOf(m.get("lastDailyDate"));
         d.catchUpDone = Boolean.TRUE.equals(m.get("catchUpDone"));
         d.lawShardsMigrated = Boolean.TRUE.equals(m.get("lawShardsMigrated"));
