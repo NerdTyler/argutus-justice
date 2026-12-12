@@ -1202,3 +1202,23 @@ Fixes from the 2026-11-28 codebase audit (`~/workspace/argutus-audit-2026-11-28.
 - **MED-14 (day boundary):** `today()` was a UTC epoch-day while the daily trigger is America/Detroit 04:00, so term days / probation / expiry rolled at 19:00–20:00 Detroit. `today()` (new pure `DayMath`) now uses the scheduler's zone + reset time, captured from config at enable so the two can never disagree; the NPCs hold import's captured-day conversion follows the same boundary.
 
 Tests: 69 → 86 per variant (new `HookRetryMathTest` 9, `DayMathTest` 6, `JusticeStoreAtomicTest` 2), green on both variants.
+
+### 1.1.15 (2026-12-11) — route all sinks (Tyler ruling: no burned money)
+
+Prison food (6/prisoner/day, riot FEED ×2) pays the jurisdiction
+WORKS FUND (`works:<faction>`, the documented food seller). Guard
+bribes and daily guard wages (guards × `prisons.guard-wage`) land in
+the facility GUARD PURSE (`guard:<facility>`; wage shortfall queues
+as an obligation). Facility audit fee pays the AUDITORS fund.
+Champion death compensation (250) is actually paid by the fielding
+faction to the champion household (citizen purse, else `heir:` fund;
+shortfall queued). Citizen fines/restitution are actually collected
+(citizen purse / player vault) and routed — restitution to the named
+victim, fines to the jurisdiction treasury; citizen overholding
+compensation pays the citizen purse. `private.labor-revenue-share`
+is wired: labor prisoners' per-diem-valued output splits share to
+the sentencing/client faction, remainder to the company. Silent
+deposit failures (fine/ransom/commutation/bond, payFromTreasury,
+moveTreasury, petition partial-take) now check, refund, or queue
+loud with daily retry (`pendingPayouts`). Debit == credit; no
+amounts retuned. GUI + command show the guard purse / recipients.

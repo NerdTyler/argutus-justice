@@ -92,15 +92,15 @@ prisons:
   prisoners-per-guard-jail: 4    # §J13: staffing ratios the Director auto-fills toward
   prisoners-per-guard-stockade: 6
   prisoners-per-guard-prison: 8
-  guard-wage: 20                 # daily guard wage reference - bribery math reads it (§J6)
+  guard-wage: 20                 # daily guard wage per guard, PAID operator treasury -> guard purse (1.1.15); bribery math also reads it (§J6)
   guard-wage-satisfaction: 0.5   # 0..1 how well-paid the holder's guards feel (bribery resistance)
   food-buffer-days: 2            # §J13: buy contracts fire BEFORE the chest falls below this
-  food-price-per-prisoner-day: 6 # market purchase price when the food chest runs short
+  food-price-per-prisoner-day: 6 # food price; seller = jurisdiction works fund (1.1.15 documented recipient)
   overholding-compensation-per-day: 25  # §J13: holding past term fines the OPERATOR to the prisoner
   commutation-base-per-day: 40   # §J6: buy out the remaining term, escalating per day
   commutation-escalation: 0.10
   ransom-base: 150               # §J6: prisoner value model base (rank/skills/citizenship scale it)
-  audit-cost: 100                # leader audit: resets corruption, guard morale dip (§J6)
+  audit-cost: 100                # leader audit fee, paid to the auditors' fund (1.1.15); resets corruption (§J6)
   audit-interval-days: 7         # §J13: the Director audits its own facilities on this schedule
   escape-enhancement-days: 2     # discovered escape attempt: citizen term enhancement
   escape-enhancement-minutes: 30 # ... and the player-term equivalent
@@ -144,4 +144,4 @@ private:
   # (JusticeMath.companyMaySentence is a tested hard false).
   per-diem-default: 20           # per prisoner per day, billed to the client faction
   inspection-interval-days: 7    # client inspections (fascist commissar contracts: half this)
-  labor-revenue-share: 0.25      # prisoner-labor output share owed to the sentencing faction
+  labor-revenue-share: 0.25      # labor output (per-diem valued) share to sentencing/client faction, rest to company (1.1.15 wired)
